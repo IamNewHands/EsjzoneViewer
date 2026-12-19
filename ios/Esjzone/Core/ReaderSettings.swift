@@ -208,6 +208,24 @@ enum ReaderFontChoice: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum PageTurnAnimation: String, Codable, CaseIterable, Identifiable {
+    case vertical
+    case horizontal
+    case curl
+    case none
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .vertical: return "上下滚动"
+        case .horizontal: return "左右滑动"
+        case .curl: return "仿真翻页"
+        case .none: return "无动画"
+        }
+    }
+}
+
 enum TapAction: String, Codable, CaseIterable, Identifiable {
     case previousChapter
     case nextChapter
@@ -327,6 +345,7 @@ struct ReaderPreferences: Codable, Equatable {
     var eyeProtection: Bool = false
     var showChapterName: Bool = true
     var toolbarTapProtection: Bool = false
+    var pageTurnAnimation: PageTurnAnimation = .vertical
     var tapLayout: TapLayout = .nineGrid
     var nineGridActions: [TapAction] = TapLayout.defaultActions(for: .nineGrid)
     var topBottomActions: [TapAction] = TapLayout.defaultActions(for: .topBottomThirds)
@@ -337,7 +356,7 @@ struct ReaderPreferences: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case theme, font, fontSize, lineSpacing, paragraphSpacing, horizontalPadding
         case firstLineIndent, brightness, eyeProtection, showChapterName, toolbarTapProtection
-        case tapLayout, nineGridActions, topBottomActions, thirdsActions
+        case pageTurnAnimation, tapLayout, nineGridActions, topBottomActions, thirdsActions
     }
 
     init(from decoder: Decoder) throws {
@@ -353,6 +372,7 @@ struct ReaderPreferences: Codable, Equatable {
         eyeProtection = try c.decodeIfPresent(Bool.self, forKey: .eyeProtection) ?? false
         showChapterName = try c.decodeIfPresent(Bool.self, forKey: .showChapterName) ?? true
         toolbarTapProtection = try c.decodeIfPresent(Bool.self, forKey: .toolbarTapProtection) ?? false
+        pageTurnAnimation = (try? c.decodeIfPresent(PageTurnAnimation.self, forKey: .pageTurnAnimation)) ?? .vertical
         tapLayout = (try? c.decodeIfPresent(TapLayout.self, forKey: .tapLayout)) ?? .nineGrid
         nineGridActions = Self.normalized(try? c.decodeIfPresent([TapAction].self, forKey: .nineGridActions), layout: .nineGrid)
         topBottomActions = Self.normalized(try? c.decodeIfPresent([TapAction].self, forKey: .topBottomActions), layout: .topBottomThirds)

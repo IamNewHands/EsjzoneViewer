@@ -920,27 +920,57 @@ final class EsjzoneClient: @unchecked Sendable {
         let base = EsjzoneURL.baseForSession(auth)
         let resolved = EsjzoneURL.resolve(chapterURL, base: base)
         guard !resolved.isEmpty, let ids = EsjzoneURL.forumIds(from: resolved) else { throw EsjError.invalidURL }
-        let token = try await requestAuthToken(auth: auth, url: resolved)
         let endpoint = EsjzoneURL.resolve("/inc/forum_likes.php", base: base)
-        let body = try await postForm(
-            url: endpoint,
-            form: [("code", ids.board), ("id", ids.thread)],
-            auth: auth,
-            headers: [
-                "Authorization": token,
-                "Referer": resolved,
-                "Origin": base,
-                "X-Requested-With": "XMLHttpRequest",
-                "Accept": "application/json, text/javascript, */*; q=0.01"
-            ]
-        )
-        guard let payload = jsonObject(body) else { throw EsjError.parse("点赞响应无效") }
+
+        func send(token: String) async throws -> [String: Any]? {
+            let body = try await postForm(
+                url: endpoint,
+                form: [("code", ids.board), ("id", ids.thread)],
+                auth: auth,
+                headers: [
+                    "Authorization": token,
+                    "Referer": resolved,
+                    "Origin": base,
+                    "X-Requested-With": "XMLHttpRequest",
+                    "Accept": "application/json, text/javascript, */*; q=0.01"
+                ]
+            )
+            return jsonObject(body)
+        }
+
+        let profileToken = (try? await requestAuthToken(auth: auth, url: EsjzoneURL.resolve("/my/profile", base: base))) ?? ""
+        if !profileToken.isEmpty {
+            do {
+                if let payload = try await send(token: profileToken) {
+                    if intValue(payload["status"]) == 200 {
+                        PageCache.shared.remove(key: pageCacheKey(auth: auth, url: resolved))
+                        Diagnostics.log("Like", "success via profile token")
+                        return intValue(payload["likes"]) ?? 0
+                    }
+                    Diagnostics.log("Like", "profile token rejected status=\(stringValue(payload["status"])), retry chapter token")
+                } else {
+                    Diagnostics.log("Like", "profile token response invalid, retry chapter token")
+                }
+            } catch let error as EsjError {
+                if case .http = error {
+                    Diagnostics.log("Like", "profile token http failed, retry chapter token")
+                } else {
+                    throw error
+                }
+            } catch {
+                throw error
+            }
+        }
+
+        let chapterToken = try await requestAuthToken(auth: auth, url: resolved)
+        guard let payload = try await send(token: chapterToken) else { throw EsjError.parse("点赞响应无效") }
         let status = intValue(payload["status"])
         guard status == 200 else {
             let message = stringValue(payload["msg"]).nonEmpty ?? "点赞失败"
             throw EsjError.parse(message)
         }
         PageCache.shared.remove(key: pageCacheKey(auth: auth, url: resolved))
+        Diagnostics.log("Like", "success via chapter token")
         return intValue(payload["likes"]) ?? 0
     }
 

@@ -1,5 +1,6 @@
 import SwiftUI
 import Observation
+import UIKit
 
 @MainActor
 @Observable
@@ -345,16 +346,22 @@ final class ReaderModel {
         likeBusy = true
         defer { likeBusy = false }
         let targetURL = content?.url ?? chapter.url
-        let wasLiked = isLiked
-        Diagnostics.log("Reader", "like toggle start liked=\(wasLiked) likes=\(likes)")
+        let previousLiked = isLiked
+        let previousLikes = likes
+        let optimisticLiked = !previousLiked
+        isLiked = optimisticLiked
+        likes = max(0, previousLikes + (optimisticLiked ? 1 : -1))
+        Diagnostics.log("Reader", "like toggle start liked=\(previousLiked)->\(optimisticLiked) likes=\(previousLikes)->\(likes)")
         do {
             let count = try await EsjzoneClient.shared.likeChapter(auth: store.auth, chapterURL: targetURL)
             likes = count
-            isLiked = !wasLiked
+            isLiked = optimisticLiked
             Diagnostics.log("Reader", "like toggle success liked=\(isLiked) likes=\(likes)")
             store.showToast(isLiked ? "已点赞" : "已取消点赞")
         } catch {
-            Diagnostics.log("Reader", "like toggle failed: \((error as? EsjError)?.localizedDescription ?? error.localizedDescription)")
+            isLiked = previousLiked
+            likes = previousLikes
+            Diagnostics.log("Reader", "like toggle failed reverted: \((error as? EsjError)?.localizedDescription ?? error.localizedDescription)")
             store.showToast((error as? EsjError)?.localizedDescription ?? error.localizedDescription)
         }
     }
@@ -386,6 +393,12 @@ struct ReaderView: View {
     @State private var metrics = ReaderScrollMetricsBox()
     @State private var speech = SpeechReader()
     @State private var autoSpeakNext = false
+    @State private var pageTurnAngle: Double = 0
+    @State private var pageTurnOffset: CGFloat = 0
+    @State private var pageTurnOpacity: Double = 1
+    @State private var pageTurnAnchor: UnitPoint = .leading
+    @State private var pageTurnDirection: Int = 0
+    @State private var isPageTurning = false
 
     init(route: ReaderRoute) {
         self.route = route
@@ -481,22 +494,56 @@ struct ReaderView: View {
                 autoSpeakNext = true
                 model.open(next, store: store)
             }
+            speech.onNextChapter = {
+                guard let next = model.nextChapter else { return }
+                autoSpeakNext = true
+                model.open(next, store: store)
+            }
+            speech.onPreviousChapter = {
+                guard let previous = model.previousChapter else { return }
+                autoSpeakNext = true
+                model.open(previous, store: store)
+            }
+            syncRemoteMetadata()
             if model.content == nil && !model.passwordRequired {
                 await model.load(store: store)
             }
+            syncRemoteMetadata()
         }
         .onDisappear {
-            speech.stop()
+            speech.deactivateRemoteControls()
             model.saveElapsed(store: store)
             model.saveProgress(store: store)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
-                speech.pause()
                 model.saveElapsed(store: store)
                 model.saveProgress(store: store)
             }
         }
+        .onChange(of: model.chapter.url) { _, _ in
+            syncRemoteMetadata()
+        }
+        .onChange(of: model.chapters.count) { _, _ in
+            syncRemoteMetadata()
+        }
+        .onChange(of: model.content?.url) { _, newValue in
+            guard newValue != nil else { return }
+            syncRemoteMetadata()
+            if autoSpeakNext, let blocks = model.content?.blocks {
+                autoSpeakNext = false
+                speech.speak(blocks: blocks)
+            }
+        }
+    }
+
+    private func syncRemoteMetadata() {
+        speech.updateRemoteMetadata(
+            title: store.convert(model.chapter.name),
+            artist: store.convert(model.novelName),
+            canNext: model.nextChapter != nil,
+            canPrevious: model.previousChapter != nil
+        )
     }
 
     // MARK: - Content
@@ -550,6 +597,24 @@ struct ReaderView: View {
                 .id(model.chapter.url)
                 .scrollIndicators(.hidden)
                 .scrollPosition($scrollPosition)
+                .rotation3DEffect(
+                    .degrees(pageTurnAngle),
+                    axis: (x: 0, y: 1, z: 0),
+                    anchor: pageTurnAnchor,
+                    perspective: pageTurnAngle == 0 ? 0 : 0.65
+                )
+                .offset(x: pageTurnOffset)
+                .opacity(pageTurnOpacity)
+                .overlay {
+                    if pageTurnAngle != 0 {
+                        LinearGradient(
+                            colors: [Color.black.opacity(0.22 * min(abs(pageTurnAngle) / 88.0, 1)), .clear],
+                            startPoint: pageTurnDirection > 0 ? .trailing : .leading,
+                            endPoint: pageTurnDirection > 0 ? .leading : .trailing
+                        )
+                        .allowsHitTesting(false)
+                    }
+                }
                 .onScrollGeometryChange(for: ReaderScrollMetrics.self) { geometry in
                     let maxOffset = max(geometry.contentSize.height - geometry.containerSize.height, 0)
                     let offset = geometry.contentOffset.y + geometry.contentInsets.top
@@ -571,16 +636,16 @@ struct ReaderView: View {
                     scrollPosition = ScrollPosition(edge: .top)
                     metrics.offset = 0
                     metrics.maxOffset = 0
+                    pageTurnAngle = 0
+                    pageTurnOffset = 0
+                    pageTurnOpacity = 1
+                    isPageTurning = false
                     if speech.isSpeaking {
                         speech.stop()
                     }
                 }
                 .onChange(of: model.content?.url) { _, newValue in
                     guard newValue != nil else { return }
-                    if autoSpeakNext, let blocks = model.content?.blocks {
-                        autoSpeakNext = false
-                        speech.speak(blocks: blocks)
-                    }
                     let target = model.consumeScrollTarget()
                     scrollPosition.scrollTo(edge: .top)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
@@ -615,8 +680,20 @@ struct ReaderView: View {
                     ),
                     including: prefs.toolbarTapProtection ? .all : .none
                 )
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 40)
+                        .onEnded { value in
+                            guard model.content != nil, !isPageTurning else { return }
+                            guard prefs.pageTurnAnimation != .vertical else { return }
+                            let dx = value.translation.width
+                            let dy = value.translation.height
+                            guard abs(dx) > abs(dy) * 1.6, abs(dx) > 60 else { return }
+                            scrollByPage(dx < 0 ? 1 : -1)
+                        }
+                )
             }
         }
+        .clipped()
     }
 
     private func handleTap(at location: CGPoint, in size: CGSize) {
@@ -661,8 +738,58 @@ struct ReaderView: View {
         }
         let step = max(metrics.viewport * 0.88, 120)
         let target = min(max(metrics.offset + CGFloat(direction) * step, 0), metrics.maxOffset)
-        withAnimation(.easeInOut(duration: 0.22)) {
+        performPageTurn(direction: direction, target: target)
+    }
+
+    private func performPageTurn(direction: Int, target: CGFloat) {
+        guard !isPageTurning else { return }
+        switch prefs.pageTurnAnimation {
+        case .vertical:
+            withAnimation(.easeInOut(duration: 0.22)) {
+                scrollPosition.scrollTo(point: CGPoint(x: 0, y: target))
+            }
+        case .none:
             scrollPosition.scrollTo(point: CGPoint(x: 0, y: target))
+        case .horizontal:
+            isPageTurning = true
+            pageTurnDirection = direction
+            let width = max(UIScreen.main.bounds.width, 320)
+            withAnimation(.easeIn(duration: 0.16)) {
+                pageTurnOffset = -CGFloat(direction) * width
+                pageTurnOpacity = 0.85
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+                scrollPosition.scrollTo(point: CGPoint(x: 0, y: target))
+                pageTurnOffset = CGFloat(direction) * width
+                pageTurnOpacity = 1
+                withAnimation(.easeOut(duration: 0.18)) {
+                    pageTurnOffset = 0
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                    pageTurnOffset = 0
+                    pageTurnOpacity = 1
+                    isPageTurning = false
+                }
+            }
+        case .curl:
+            isPageTurning = true
+            pageTurnDirection = direction
+            pageTurnAnchor = direction > 0 ? .leading : .trailing
+            withAnimation(.easeIn(duration: 0.22)) {
+                pageTurnAngle = Double(-direction) * 88
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                scrollPosition.scrollTo(point: CGPoint(x: 0, y: target))
+                pageTurnAnchor = direction > 0 ? .trailing : .leading
+                pageTurnAngle = Double(direction) * 88
+                withAnimation(.easeOut(duration: 0.24)) {
+                    pageTurnAngle = 0
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
+                    pageTurnAngle = 0
+                    isPageTurning = false
+                }
+            }
         }
     }
 

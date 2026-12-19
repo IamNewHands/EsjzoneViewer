@@ -11,6 +11,7 @@ struct ReaderSettingsSheet: View {
                 VStack(alignment: .leading, spacing: 18) {
                     themeSection
                     fontSection
+                    pageTurnSection
                     sliderSection
                     togglesSection
                     tapSection
@@ -106,6 +107,24 @@ struct ReaderSettingsSheet: View {
             .padding(12)
             .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
+    }
+
+    private var pageTurnSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("翻页动画")
+                .font(.headline)
+            Picker("翻页动画", selection: Binding(
+                get: { store.reader.pageTurnAnimation },
+                set: { value in store.updateReader { $0.pageTurnAnimation = value } }
+            )) {
+                ForEach(PageTurnAnimation.allCases) { option in
+                    Text(option.label).tag(option)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
+        .padding(14)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private var sliderSection: some View {
