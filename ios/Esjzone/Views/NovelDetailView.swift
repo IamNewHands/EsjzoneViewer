@@ -25,6 +25,7 @@ final class NovelDetailModel {
             isFavorite = store.isInBookshelf(loaded.url) || loaded.isFavorite
             comments = loaded.comments
             store.refreshShelfMetadata(from: loaded)
+            store.recordNovelTags(novelURL: loaded.url, tags: loaded.tags)
             if expandedSections.isEmpty {
                 for section in loaded.sections where section.initiallyExpanded {
                     expandedSections.insert(section.id)
@@ -104,6 +105,7 @@ struct NovelDetailView: View {
                     descriptionSection(detail)
                     downloadBanner(detail)
                     tocSection(detail)
+                    discussionSection(detail)
                     commentsSection(detail)
                 }
                 .padding(.horizontal, 16)
@@ -118,7 +120,7 @@ struct NovelDetailView: View {
             }
         }
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
-        .navigationTitle(model.detail?.name ?? name)
+        .navigationTitle(store.convert(model.detail?.name ?? name))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -169,37 +171,44 @@ struct NovelDetailView: View {
         HStack(alignment: .top, spacing: 16) {
             CoverImage(url: detail.coverUrl, width: 116, height: 164, cornerRadius: 16)
             VStack(alignment: .leading, spacing: 8) {
-                Text(detail.name)
+                Text(store.convert(detail.name))
                     .font(.title2.weight(.bold))
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
                 if !detail.author.isEmpty {
-                    Label(detail.author, systemImage: "person.fill")
+                    Label(store.convert(detail.author), systemImage: "person.fill")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
                 HStack(spacing: 6) {
                     if !detail.type.isEmpty {
-                        TagPill(text: detail.type, color: store.palette.accent)
+                        TagPill(text: store.convert(detail.type), color: store.palette.accent)
                     }
                     if detail.isAdult {
                         TagPill(text: "R18", color: .red)
                     }
+                    if let rating = detail.rating, rating > 0 {
+                        TagPill(text: String(format: "★ %.1f", rating), color: .orange)
+                    }
                     if !detail.forumUrl.isEmpty {
-                        TagPill(text: "连载中", color: .green)
+                        TagPill(text: store.convert("连载中"), color: .green)
                     }
                 }
                 Spacer(minLength: 4)
-                HStack(spacing: 14) {
+                HStack(spacing: 12) {
                     statItem(icon: "eye.fill", value: formatCount(detail.views), label: "浏览")
                     statItem(icon: "heart.fill", value: formatCount(detail.likes), label: "收藏")
+                    let count = detail.commentCount ?? model.comments.count
+                    if count > 0 {
+                        statItem(icon: "bubble.left.fill", value: formatCount(count), label: "评论")
+                    }
                     if detail.words > 0 {
                         statItem(icon: "doc.text.fill", value: formatCount(detail.words), label: "字数")
                     }
                 }
                 if let updated = detail.updatedAt, !updated.isEmpty {
-                    Label("更新于 \(updated)", systemImage: "clock")
+                    Label(store.convert("更新于 \(updated)"), systemImage: "clock")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -218,7 +227,7 @@ struct NovelDetailView: View {
                 Text(value).font(.caption.weight(.semibold))
             }
             .foregroundStyle(.primary)
-            Text(label)
+            Text(store.convert(label))
                 .font(.system(size: 9))
                 .foregroundStyle(.secondary)
         }
@@ -229,7 +238,7 @@ struct NovelDetailView: View {
         if !detail.tags.isEmpty {
             FlowLayout(spacing: 8) {
                 ForEach(detail.tags, id: \.self) { tag in
-                    TagPill(text: tag, color: store.palette.accent)
+                    TagPill(text: store.convert(tag), color: store.palette.accent)
                 }
             }
             .padding(.horizontal, 4)
@@ -259,10 +268,11 @@ struct NovelDetailView: View {
                         preferences: descriptionPreferences,
                         theme: .system,
                         colorScheme: colorScheme,
-                        accent: store.palette.accent
+                        accent: store.palette.accent,
+                        variant: store.chineseVariant
                     )
                 } else {
-                    Text(detail.descriptionText.isEmpty ? "暂无简介" : detail.descriptionText)
+                    Text(detail.descriptionText.isEmpty ? "暂无简介" : store.convert(detail.descriptionText))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .lineLimit(5)
@@ -387,7 +397,7 @@ struct NovelDetailView: View {
                             HStack(spacing: 8) {
                                 Image(systemName: "folder.fill")
                                     .foregroundStyle(store.palette.accent)
-                                Text(title)
+                                Text(store.convert(title))
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
@@ -414,7 +424,7 @@ struct NovelDetailView: View {
                                         .font(.caption)
                                         .foregroundStyle(store.palette.accent)
                                 }
-                                Text(chapter.name)
+                                Text(store.convert(chapter.name))
                                     .font(.subheadline.weight(isCurrent ? .semibold : .regular))
                                     .lineLimit(2)
                                     .multilineTextAlignment(.leading)
@@ -438,13 +448,47 @@ struct NovelDetailView: View {
         }
     }
 
-    // MARK: - Comments
+    // MARK: - Discussion & comments
+
+    @ViewBuilder
+    private func discussionSection(_ detail: NovelDetail) -> some View {
+        if !detail.forumUrl.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionHeader("讨论区")
+                NavigationLink(value: AppRoute.forumBoard(url: detail.forumUrl, title: detail.name)) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "bubble.left.and.bubble.right.fill")
+                            .foregroundStyle(store.palette.accent)
+                        Text("查看书籍讨论区贴文")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(height: 46)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
 
     @ViewBuilder
     private func commentsSection(_ detail: NovelDetail) -> some View {
-        if !model.comments.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
-                SectionHeader("评论 · \(model.comments.count)")
+        let total = max(model.comments.count, detail.commentCount ?? 0)
+        VStack(alignment: .leading, spacing: 10) {
+            SectionHeader("评论 · \(total)")
+            if model.comments.isEmpty {
+                Text("暂无评论，点击下方按钮发表第一条评论")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            } else {
                 let preview = Array(model.comments.prefix(3))
                 VStack(spacing: 0) {
                     ForEach(preview) { comment in
@@ -457,22 +501,20 @@ struct NovelDetailView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-
-                if model.comments.count > 3 {
-                    NavigationLink(value: AppRoute.comments(pageUrl: detail.url, title: detail.name)) {
-                        HStack {
-                            Text("查看全部 \(model.comments.count) 条评论")
-                            Spacer()
-                            Image(systemName: "chevron.right").font(.caption)
-                        }
-                        .font(.subheadline.weight(.medium))
-                        .padding(.horizontal, 14)
-                        .frame(height: 44)
-                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
             }
+
+            NavigationLink(value: AppRoute.comments(pageUrl: detail.url, title: detail.name)) {
+                HStack {
+                    Text(model.comments.count > 3 ? "查看全部 \(total) 条评论 / 写评论" : "写评论 / 查看评论")
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption)
+                }
+                .font(.subheadline.weight(.medium))
+                .padding(.horizontal, 14)
+                .frame(height: 44)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
         }
     }
 

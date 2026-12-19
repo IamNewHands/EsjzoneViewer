@@ -406,6 +406,10 @@ enum HTMLParsers {
 
         let sections = parseTOC(doc.q1("#integration"), baseURL: url)
         let comments = parseComments(doc, baseURL: url)
+        let ratingRaw = doc.q1(".text-center > div, .rating-value, .book-rating")?.txt() ?? ""
+        let rating = Double(firstMatch(in: ratingRaw, pattern: "([0-9]+(?:\\.[0-9]+)?)") ?? "")
+        let parsedCommentCount = parseOptionalCardCount(doc.q1(".icon-message-square")?.parentEl()?.txt())
+        let commentCount = max(parsedCommentCount ?? 0, comments.count)
 
         return NovelDetail(
             name: resolvedName,
@@ -426,7 +430,9 @@ enum HTMLParsers {
             sections: sections,
             updatedAt: updatedAt,
             sourceUrl: nil,
-            comments: comments
+            comments: comments,
+            commentCount: commentCount,
+            rating: rating
         )
     }
 
@@ -594,6 +600,9 @@ enum HTMLParsers {
         if blocks.isEmpty { throw EsjError.emptyContent }
         let previous = parseChapterNav(doc.q1("a.btn-prev, a[rel='prev'], a[data-direction='previous']"), baseURL: url)
         let next = parseChapterNav(doc.q1("a.btn-next, a[rel='next'], a[data-direction='next']"), baseURL: url)
+        let likeButton = doc.q1(".btn-likes")
+        let likes = parseOptionalCardCount(likeButton?.txt()) ?? 0
+        let isLiked = likeButton?.hasClass("btn-warning") == true || likeButton?.hasClass("active") == true
         return ChapterContent(
             title: chapter.name,
             url: url,
@@ -601,7 +610,9 @@ enum HTMLParsers {
             contentHTML: contentElement.htmlT(),
             previous: previous,
             next: next,
-            source: .esj
+            source: .esj,
+            likes: likes,
+            isLiked: isLiked
         )
     }
 
@@ -633,12 +644,52 @@ enum HTMLParsers {
             let avatarURL = resolveCommentImageURL(avatar, baseURL: baseURL)
             let contentText = content?.txt() ?? ""
             let quoted = nonEmptyString(element.q1(".comment-body > blockquote")?.txt())
+            func ownedButton(_ selector: String) -> Element? {
+                for candidate in element.q(selector) {
+                    var ancestor = candidate.parentEl()
+                    var belongs = true
+                    while let node = ancestor, node !== element {
+                        if node.hasClassT("comment") {
+                            belongs = false
+                            break
+                        }
+                        ancestor = node.parentEl()
+                    }
+                    if belongs { return candidate }
+                }
+                return nil
+            }
+            let delBtn = ownedButton(".forum_del, a[class*='forum_del'], [class*='forum_del']")
+            let reportBtn = ownedButton(".forum_report, a[class*='forum_report']")
+            let replyBtn = ownedButton(".forum_reply, a[class*='forum_reply']")
+            let replyParam = nonEmptyString(replyBtn?.attrT("data-comment")) ?? nonEmptyString(replyBtn?.attrT("data-id"))
             let rawID = element.id().replacingOccurrences(of: "comment-", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let id = rawID.isEmpty ? "\(abs(contentText.hashValue))-\(comments.count)" : rawID
+            var cleanID = nonEmptyString(delBtn?.attrT("data-comment")) ?? ""
+            if cleanID.isEmpty { cleanID = rawID }
+            if cleanID.isEmpty { cleanID = nonEmptyString(reportBtn?.attrT("data-comment")) ?? "" }
+            if cleanID.isEmpty, let replyParam = replyParam, let first = replyParam.split(separator: "-").first {
+                cleanID = String(first)
+            }
+            let id = cleanID.isEmpty ? "\(abs(contentText.hashValue))-\(comments.count)" : cleanID
             if !seen.insert(id).inserted { continue }
             let authorName = nonEmptyString(element.q1(".comment-header .comment-title")?.txt()) ?? nonEmptyString(author?.txt())
             let floor = nonEmptyString(element.q1(".comment-floor")?.txt())
             let createdAt = resolveCommentTimestamp(element)
+            var authorUid = EsjzoneURL.uid(fromProfileURL: authorURL)
+            if authorUid == nil {
+                let avatarProfile = element.q1(".comment-author-ava a[href*='/my/profile']")?.absURL("href")
+                authorUid = EsjzoneURL.uid(fromProfileURL: avatarProfile)
+            }
+            if authorUid == nil, let replyParam = replyParam, replyParam.contains("-") {
+                authorUid = replyParam.split(separator: "-").last.map(String.init)
+            }
+            if authorUid == nil {
+                let modalBtn = ownedButton(".comment-title .btn-load-modal-data, .comment-header .btn-load-modal-data, .btn-load-modal-data")
+                if modalBtn?.attrT("data-path") == "profile" {
+                    authorUid = nonEmptyString(modalBtn?.attrT("data-id"))
+                }
+            }
+            let deleteType = nonEmptyString(delBtn?.attrT("data-type"))
             comments.append(Comment(
                 id: id,
                 authorName: authorName,
@@ -647,7 +698,12 @@ enum HTMLParsers {
                 floor: floor,
                 createdAt: createdAt,
                 contentText: contentText,
-                quotedContentText: quoted
+                quotedContentText: quoted,
+                authorUid: authorUid,
+                replyParam: replyParam,
+                canDelete: delBtn != nil,
+                canReply: replyBtn != nil || replyParam != nil,
+                deleteType: deleteType
             ))
         }
         return comments
@@ -699,14 +755,17 @@ enum HTMLParsers {
         guard let doc = parseDocument(html, baseURL: baseURL) else {
             return UserProfile(name: "User")
         }
-        let name = nonEmptyString(doc.q1("aside h4, form.form-edit h4, .profile-username, [data-profile-username]")?.txt()) ?? "User"
-        let avatarElement = doc.q1("aside img, .profile-avatar, [data-profile-avatar], img[data-avatar]")
+        let name = nonEmptyString(doc.q1("input[name='nickname']")?.attrT("value"))
+            ?? nonEmptyString(doc.q1(".member-info h4, aside h4, form.form-edit h4, .profile-username, [data-profile-username]")?.txt())
+            ?? "User"
+        let avatarElement = doc.q1(".member-info .avatar-photo, .user-info .user-avatar img, .user-avatar img, aside img, .profile-avatar, [data-profile-avatar], img[data-avatar]")
         var avatarRaw = avatarElement?.attrT("data-src") ?? ""
         if avatarRaw.isEmpty { avatarRaw = avatarElement?.attrT("src") ?? "" }
+        if avatarRaw.contains("nophoto") || avatarRaw.contains("empty.jpg") { avatarRaw = "" }
         let avatarURL = avatarRaw.isEmpty ? "" : EsjzoneURL.resolveImageURL(avatarRaw, baseURL: baseURL)
 
         var cardTexts: [String] = []
-        for element in doc.q("aside, .user-info, .profile-card, .profile-summary, [data-profile-card]") {
+        for element in doc.q(".member-info, .user-info, .profile-card, .profile-summary, [data-profile-card], aside") {
             let text = element.txt()
             if !text.isEmpty { cardTexts.append(text) }
         }
@@ -724,9 +783,17 @@ enum HTMLParsers {
         }
 
         var level: String? = nonEmptyString(doc.q1(".profile-level, [data-profile-level], [data-level], .user-level")?.txt())
+        let levelLabel = doc.q1(".member-info .info-label, .info-label")
+        if level == nil, let label = levelLabel {
+            var title = label.attrT("data-original-title")
+            if title.isEmpty { title = label.attrT("title") }
+            if !title.isEmpty, let raw = firstMatch(in: title, pattern: "([^：:]+)[：:]") {
+                level = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
         if level == nil {
             for text in cardTexts {
-                if let raw = firstMatch(in: text, pattern: "(?i)([A-Za-z]{1,4}\\s*[級级]\\s*(?:Lv\\.?\\s*\\d+|Max))") {
+                if let raw = firstMatch(in: text, pattern: "(?i)([A-Za-z]{1,4}\\s*[級级]\\s*(?:Lv\\.?\\s*\\d+|Max)|\\d+\\s*[級级])") {
                     level = raw.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
                     break
                 }
@@ -743,9 +810,12 @@ enum HTMLParsers {
                 if registerDate != nil { break }
             }
         }
+        if registerDate == nil, let text = firstMatch(in: cardTexts.first ?? "", pattern: "(?:註冊|注册)日期\\s*[：:]?\\s*(\\d{4}-\\d{2}-\\d{2})") {
+            registerDate = text
+        }
 
         var expRequired: Int? = nil
-        for label in doc.q("div.user-cover .info-label, .user-cover .info-label") {
+        for label in doc.q("div.user-cover .info-label, .user-cover .info-label, .member-info .info-label, .info-label") {
             let candidates = [label.attrT("data-original-title"), label.attrT("title"), label.attrT("data-bs-original-title")]
             for raw in candidates where !raw.isEmpty {
                 if let value = firstMatch(in: raw, pattern: "([\\d,]+)\\s*/\\s*([\\d,]+)", group: 2) {
@@ -758,13 +828,20 @@ enum HTMLParsers {
             if expRequired != nil { break }
         }
 
+        let profileHref = doc.q1("a.url, a[href*='profile?uid='], a[href*='/my/profile?uid=']")?.absURL("href")
+        let uid = EsjzoneURL.uid(fromProfileURL: profileHref)
+            ?? firstMatch(in: doc.q1(".member-info .url, .url")?.txt() ?? "", pattern: "uid=(\\d+)")
+        let bio = nonEmptyString(doc.q1(".member-info .profile-bio, .profile-bio, .member-info p, .fr-view")?.txt())
+
         return UserProfile(
             name: name,
             avatarUrl: avatarURL,
             exp: exp,
             level: level,
             registerDate: registerDate,
-            expRequired: expRequired
+            expRequired: expRequired,
+            uid: uid,
+            bio: bio
         )
     }
 
@@ -852,6 +929,366 @@ enum HTMLParsers {
             items.append(SystemMessage(title: title, date: date))
         }
         return items
+    }
+
+    // MARK: - Profile edit
+
+    static func stringValue(_ raw: Any?) -> String {
+        if let value = raw as? String { return value }
+        if let value = raw as? NSNumber { return value.stringValue }
+        if let value = raw as? Int { return String(value) }
+        if let value = raw as? Double { return String(value) }
+        return raw.map { "\($0)" } ?? ""
+    }
+
+    private static func inputValue(_ doc: Document, name: String) -> String {
+        guard let input = doc.q1("input[name='\(name)'], textarea[name='\(name)']") else { return "" }
+        let value = input.attrT("value")
+        if !value.isEmpty { return value }
+        return input.txt()
+    }
+
+    private static func selectState(_ doc: Document, name: String, fallback: String) -> (value: String, options: [ProfileFormOption]) {
+        guard let select = doc.q1("select[name='\(name)']") else { return (fallback, []) }
+        var options: [ProfileFormOption] = []
+        var selected = ""
+        for option in select.q("option") {
+            let value = option.attrT("value")
+            let label = option.txt()
+            if value.isEmpty && label.isEmpty { continue }
+            let resolvedValue = value.isEmpty ? label : value
+            options.append(ProfileFormOption(value: resolvedValue, label: label.isEmpty ? resolvedValue : label))
+            if option.hasAttr("selected") { selected = resolvedValue }
+        }
+        if selected.isEmpty { selected = options.first?.value ?? fallback }
+        return (selected, options)
+    }
+
+    static func parseProfileEdit(_ html: String, baseURL: String) -> ProfileEditData {
+        guard let doc = parseDocument(html, baseURL: baseURL) else { return ProfileEditData() }
+        let nickname = inputValue(doc, name: "nickname")
+        let oldNick = inputValue(doc, name: "old_nick")
+        var email = inputValue(doc, name: "email")
+        if email.isEmpty { email = doc.q1("#reg-email")?.attrT("value") ?? "" }
+        let avatarElement = doc.q1(".user-info .user-avatar img, .user-avatar img, .edit-avatar + img, .member-info .avatar-photo")
+        var avatarRaw = avatarElement?.attrT("data-src") ?? ""
+        if avatarRaw.isEmpty { avatarRaw = avatarElement?.attrT("src") ?? "" }
+        if avatarRaw.contains("nophoto") || avatarRaw.contains("empty.jpg") { avatarRaw = "" }
+        let avatarURL = avatarRaw.isEmpty ? "" : EsjzoneURL.resolveImageURL(avatarRaw, baseURL: baseURL)
+        let age = selectState(doc, name: "age", fallback: "0")
+        let openMsg = selectState(doc, name: "open_msg", fallback: "1")
+        let displayPost = selectState(doc, name: "display_post", fallback: "1")
+        let blacklist = inputValue(doc, name: "blacklist")
+        let rmlist = inputValue(doc, name: "rmlist")
+        var bio = inputValue(doc, name: "content")
+        if bio.isEmpty { bio = doc.q1("#form-edit .fr-view, .fr-view")?.txt() ?? "" }
+        let metaTitle = doc.q1("meta[property='og:title']")?.attrT("content") ?? ""
+        let headerName = doc.q1(".user-info h4, .member-info h4")?.txt() ?? ""
+        let resolvedName = nickname.isEmpty ? (metaTitle.isEmpty ? headerName : metaTitle) : nickname
+        return ProfileEditData(
+            nickname: resolvedName,
+            oldNick: oldNick.isEmpty ? resolvedName : oldNick,
+            email: email,
+            avatarUrl: avatarURL,
+            age: age.value,
+            openMsg: openMsg.value,
+            displayPost: displayPost.value,
+            blacklist: blacklist,
+            rmlist: rmlist,
+            bio: bio,
+            ageOptions: age.options,
+            openMsgOptions: openMsg.options,
+            displayPostOptions: displayPost.options
+        )
+    }
+
+    // MARK: - Account lists / messages
+
+    private static func mainAccountRoot(_ doc: Document) -> Element? {
+        for column in doc.q(".col-lg-8, .col-xl-9, .col-md-8, .col-md-9") {
+            if column.q1("nav.list-group, .user-info-wrapper") == nil { return column }
+        }
+        return doc.body()
+    }
+
+    private static func isSidebarNode(_ element: Element) -> Bool {
+        var current: Element? = element
+        while let node = current {
+            let tag = node.tagLower()
+            let cls = node.attrT("class")
+            if tag == "nav" || tag == "header" || tag == "footer" || tag == "aside" ||
+                cls.contains("user-info-wrapper") || cls.contains("offcanvas-container") ||
+                cls.contains("site-menu") || node.id() == "mobile-menu" {
+                return true
+            }
+            current = node.parentEl()
+        }
+        return false
+    }
+
+    private static func dateString(in text: String) -> String {
+        firstMatch(in: text, pattern: "(\\d{4}-\\d{2}-\\d{2}(?:\\s+\\d{2}:\\d{2}(?::\\d{2})?)?)") ?? ""
+    }
+
+    static func parseAccountItems(_ html: String, baseURL: String) -> [AccountListItem] {
+        guard let doc = parseDocument(html, baseURL: baseURL) else { return [] }
+        let root: Element = mainAccountRoot(doc) ?? doc
+        var items: [AccountListItem] = []
+        var seen = Set<String>()
+        for row in root.q("table tbody tr, table tr") {
+            if isSidebarNode(row) || row.q1("th") != nil { continue }
+            let modalBtn = row.q1(".btn-load-modal-data")
+            let modalPath = modalBtn?.attrT("data-path") ?? ""
+            let modalId = modalBtn?.attrT("data-id") ?? ""
+            var primaryLink: Element? = nil
+            for link in row.q("a") {
+                let text = link.txt()
+                let href = link.attrT("href")
+                if text.isEmpty || text == "删除" || text == "檢舉" || text == "检举" { continue }
+                if href.contains("/detail/") || href.contains("/forum/") || link.hasClassT("btn-load-modal-data") {
+                    primaryLink = link
+                    break
+                }
+                if primaryLink == nil { primaryLink = link }
+            }
+            let cellTexts = row.q("td").map { $0.txt() }.filter { !$0.isEmpty }
+            var title = primaryLink?.txt() ?? ""
+            if title.isEmpty { title = cellTexts.first ?? "" }
+            if title.isEmpty { title = modalBtn?.txt() ?? "" }
+            if title.isEmpty { title = row.q1("h5, h6, strong, b")?.txt() ?? "" }
+            if title.isEmpty { continue }
+            let fullText = row.txt()
+            let date = dateString(in: fullText)
+            if title == "查看" || title == "檢視" || title == "讀取" || title == "回覆" {
+                if let ct = cellTexts.first(where: { $0 != date && $0 != "查看" && $0 != "檢視" && $0 != "刪除" }) {
+                    title = ct
+                }
+            }
+            if title.isEmpty || (title.contains("標題") && (title.contains("狀態") || title.contains("時間") || title.contains("日期"))) { continue }
+            var subtitleParts: [String] = []
+            for ct in cellTexts {
+                if ct == title || ct == date || ct == "查看" || ct == "檢視" || ct == "刪除" { continue }
+                let cleaned = ct.replacingOccurrences(of: date, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleaned.isEmpty && cleaned != title { subtitleParts.append(cleaned) }
+            }
+            var href = primaryLink?.attrT("href") ?? ""
+            if href.hasPrefix("javascript:") || href == "#" { href = "" }
+            let fullURL = href.isEmpty ? "" : EsjzoneURL.resolve(href, base: baseURL)
+            let avatarEl = row.q1("img")
+            var avatarRaw = avatarEl?.attrT("data-src") ?? ""
+            if avatarRaw.isEmpty { avatarRaw = avatarEl?.attrT("src") ?? "" }
+            let cover = avatarRaw.contains("empty.jpg") ? "" : EsjzoneURL.resolveImageURL(avatarRaw, baseURL: baseURL)
+            let extra: String
+            if fullText.contains("已審核上線") || fullText.contains("已审核上线") {
+                extra = "已审核上线"
+            } else if fullText.contains("審核中") || fullText.contains("审核中") {
+                extra = "审核中"
+            } else if fullText.contains("未讀") || fullText.contains("未读") || row.q1(".badge-danger, .text-danger, .unread") != nil {
+                extra = "未读"
+            } else if modalPath == "load_msg" {
+                extra = "点击查看对话"
+            } else {
+                extra = ""
+            }
+            let isUnread = extra == "未读" || ((try? row.classNames()) ?? []).contains("unread") || row.q1(".badge-danger, .badge-primary, .unread") != nil
+            let key = "\(title)|\(modalId)|\(date)|\(fullURL)"
+            if !seen.insert(key).inserted { continue }
+            let targetUid = modalId.contains("-") ? (modalId.split(separator: "-").last.map(String.init) ?? "") : ""
+            items.append(AccountListItem(
+                title: title,
+                subtitle: subtitleParts.joined(separator: " · "),
+                extra: extra,
+                date: date,
+                url: fullURL,
+                coverUrl: cover,
+                isUnread: isUnread,
+                chatDataId: modalPath == "load_msg" ? modalId : "",
+                targetUid: targetUid
+            ))
+        }
+        if items.isEmpty {
+            for item in root.q(".btn-load-modal-data, .comment, .media, .list-group-item") {
+                if isSidebarNode(item) { continue }
+                let cls = item.attrT("class")
+                let itemHref = item.attrT("href")
+                if cls.contains("list-group-item") && (itemHref.contains("/my/profile") || itemHref.contains("/my/favorite") || itemHref.contains("/my/view") || itemHref.contains("/my/book") || itemHref.contains("/my/post") || itemHref.contains("/my/reply") || itemHref.contains("/my/message") || itemHref.contains("/my/record") || itemHref.contains("/my/sys") || itemHref.contains("/my/ticket") || itemHref.contains("/my/fixed")) { continue }
+                let modalBtn: Element? = item.hasClassT("btn-load-modal-data") ? item : item.q1(".btn-load-modal-data")
+                let modalPath = modalBtn?.attrT("data-path") ?? ""
+                let modalId = modalBtn?.attrT("data-id") ?? ""
+                let link: Element? = item.tagLower() == "a" ? item : item.q1("a")
+                var rawHref = link?.attrT("href") ?? ""
+                if rawHref.hasPrefix("javascript:") || rawHref == "#" { rawHref = "" }
+                let rawText = item.txt()
+                if rawText.isEmpty { continue }
+                let date = dateString(in: rawText)
+                var title = item.q1(".comment-title, .media-heading, h5, h6, strong, b")?.txt() ?? ""
+                if title.isEmpty { title = link?.txt() ?? rawText.replacingOccurrences(of: date, with: "").trimmingCharacters(in: .whitespacesAndNewlines) }
+                if title.isEmpty { continue }
+                var subtitle = item.q1(".comment-body p, .comment-text, p")?.txt() ?? ""
+                if subtitle == title { subtitle = "" }
+                let avatarEl = item.q1(".lazyload-author-ava, .comment-author-ava img, img")
+                var avatarRaw = avatarEl?.attrT("data-src") ?? ""
+                if avatarRaw.isEmpty { avatarRaw = avatarEl?.attrT("src") ?? "" }
+                let avatar = avatarRaw.contains("empty.jpg") ? "" : EsjzoneURL.resolveImageURL(avatarRaw, baseURL: baseURL)
+                let fullURL = rawHref.isEmpty ? "" : EsjzoneURL.resolve(rawHref, base: baseURL)
+                let isUnread = cls.contains("unread") || item.q1(".badge-danger, .badge-primary, .unread") != nil
+                let key = "\(title)|\(modalId)|\(date)|\(fullURL)"
+                if !seen.insert(key).inserted { continue }
+                let targetUid = modalId.contains("-") ? (modalId.split(separator: "-").last.map(String.init) ?? "") : ""
+                items.append(AccountListItem(
+                    title: title,
+                    subtitle: subtitle,
+                    extra: modalPath == "load_msg" ? "点击查看对话" : "",
+                    date: date,
+                    url: fullURL,
+                    coverUrl: avatar,
+                    isUnread: isUnread,
+                    chatDataId: modalPath == "load_msg" ? modalId : "",
+                    targetUid: targetUid,
+                    targetName: item.q1("#target")?.txt() ?? ""
+                ))
+            }
+        }
+        return items
+    }
+
+    static func parseMessageConversations(_ html: String, baseURL: String) -> [AccountListItem] {
+        guard let doc = parseDocument(html, baseURL: baseURL) else { return [] }
+        let root: Element = mainAccountRoot(doc) ?? doc
+        var items: [AccountListItem] = []
+        var seen = Set<String>()
+        for element in root.q(".comment.chat-list-box, .chat-list-box") {
+            if isSidebarNode(element) { continue }
+            let chatDataId = element.attrT("data-id")
+            let targetName = nonEmptyString(element.q1("#target")?.txt()) ?? nonEmptyString(element.q1(".comment-title a")?.txt()) ?? ""
+            let titleText = nonEmptyString(element.q1(".comment-title")?.txt()) ?? targetName
+            let profileHref = element.q1(".comment-title a, .comment-author-ava a")?.attrT("href")
+            var uid = EsjzoneURL.uid(fromProfileURL: profileHref) ?? ""
+            if uid.isEmpty, chatDataId.contains("-"), let last = chatDataId.split(separator: "-").last {
+                uid = String(last)
+            }
+            let date = element.q1(".comment-meta")?.txt() ?? ""
+            let subtitle = element.q1("p.comment-text, .comment-text")?.txt() ?? ""
+            let avatarEl = element.q1(".lazyload-author-ava, .comment-author-ava img")
+            var avatarRaw = avatarEl?.attrT("data-src") ?? ""
+            if avatarRaw.isEmpty { avatarRaw = avatarEl?.attrT("src") ?? "" }
+            let avatar = avatarRaw.contains("empty.jpg") ? "" : EsjzoneURL.resolveImageURL(avatarRaw, baseURL: baseURL)
+            let isUnread = ((try? element.classNames()) ?? []).contains("unread") || element.q1(".badge-danger, .badge-primary, .unread") != nil
+            let key = "\(chatDataId)|\(date)|\(subtitle)"
+            if !seen.insert(key).inserted { continue }
+            items.append(AccountListItem(
+                title: titleText.isEmpty ? targetName : titleText,
+                subtitle: subtitle,
+                extra: isUnread ? "未读" : "",
+                date: date,
+                url: baseURL,
+                coverUrl: avatar,
+                isUnread: isUnread,
+                chatDataId: chatDataId,
+                targetUid: uid,
+                targetName: targetName.isEmpty ? titleText : targetName
+            ))
+        }
+        if items.isEmpty { return parseAccountItems(html, baseURL: baseURL) }
+        return items
+    }
+
+    // MARK: - Forum board / chat
+
+    static func parseForumRows(_ rows: [[String: Any]], baseURL: String) -> [ForumPost] {
+        var posts: [ForumPost] = []
+        var seen = Set<String>()
+        for row in rows {
+            let subject = stringValue(row["subject"])
+            let dateHTML = stringValue(row["cdate"])
+            let views = stringValue(row["vtimes"])
+            let lastReply = stringValue(row["last_reply"])
+            guard !subject.isEmpty,
+                  let fragment = try? SwiftSoup.parseBodyFragment(subject, baseURL),
+                  let body = fragment.body() else { continue }
+            let link = body.q1("a[href]") ?? body.q1("a")
+            let href = link?.attrT("href") ?? ""
+            let title = nonEmptyString(link?.txt()) ?? nonEmptyString(body.txt()) ?? ""
+            guard !title.isEmpty else { continue }
+            let url = EsjzoneURL.resolve(href, base: baseURL)
+            let date = dateHTML
+                .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+                .replacingOccurrences(of: "&nbsp;", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "-", with: "/")
+            let replyText = lastReply
+                .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+                .replacingOccurrences(of: "&nbsp;", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let id = nonEmptyString(href) ?? title
+            if !seen.insert(id).inserted { continue }
+            posts.append(ForumPost(id: id, title: title, url: url, date: date, views: views, lastReply: replyText))
+        }
+        return posts
+    }
+
+    static func parseChatMessages(_ html: String, baseURL: String) -> [ChatMessageItem] {
+        guard !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let fragment = try? SwiftSoup.parseBodyFragment(html, baseURL) else { return [] }
+        var result: [ChatMessageItem] = []
+        for (index, element) in fragment.q("li.chat-left, li.chat-right, li").enumerated() {
+            let classes = (try? element.classNames()) ?? []
+            let hasMarker = classes.contains("chat-left") || classes.contains("chat-right") || element.q1(".chat-text, .chat-avatar, .chat-body") != nil
+            if !hasMarker { continue }
+            let isSelf = classes.contains("chat-right") || element.q1(".chat-text.right") != nil
+            let avatarEl = element.q1(".chat-avatar img, .chat-avatar .lazyload-author-ava")
+            var avatarRaw = avatarEl?.attrT("src") ?? ""
+            if avatarRaw.isEmpty { avatarRaw = avatarEl?.attrT("data-src") ?? "" }
+            let avatar = avatarRaw.contains("empty.jpg") ? "" : EsjzoneURL.resolveImageURL(avatarRaw, baseURL: baseURL)
+            let author = element.q1(".chat-name")?.txt() ?? ""
+            let hour = element.q1(".chat-hour")
+            let date = hour?.txt() ?? ""
+            let contentEl = element.q1(".chat-text") ?? element.q1(".chat-body") ?? element
+            let rawHTML = contentEl.htmlT()
+                .replacingOccurrences(of: "(?i)<br\\s*/?>", with: "\n", options: .regularExpression)
+                .replacingOccurrences(of: "(?i)</p>", with: "\n", options: .regularExpression)
+            var plain = contentEl.txt()
+            if let doc = try? SwiftSoup.parseBodyFragment(rawHTML, baseURL), let body = doc.body() {
+                plain = body.txt()
+            }
+            let cleaned = plain
+                .replacingOccurrences(of: "\u{00a0}", with: " ")
+                .replacingOccurrences(of: "\\n{3,}", with: "\n\n", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if cleaned.isEmpty { continue }
+            let isRead = hour?.q1("span") != nil
+            result.append(ChatMessageItem(
+                id: "\(index)-\(date)-\(cleaned.prefix(24))",
+                authorName: author,
+                avatarUrl: avatar,
+                date: date,
+                text: cleaned,
+                isSelf: isSelf,
+                isRead: isRead
+            ))
+        }
+        if !result.isEmpty { return result }
+        for (index, element) in fragment.q(".comment, .chat-item, .media").enumerated() {
+            let cls = element.attrT("class")
+            let isSelf = cls.contains("right") || cls.contains("self") || cls.contains("me") || cls.contains("comment-reply")
+            let contentEl = element.q1(".comment-text, .chat-text, .media-body, p") ?? element
+            let plain = contentEl.txt()
+            if plain.isEmpty { continue }
+            let avatarEl = element.q1(".lazyload-author-ava, .comment-author-ava img, img")
+            var avatarRaw = avatarEl?.attrT("data-src") ?? ""
+            if avatarRaw.isEmpty { avatarRaw = avatarEl?.attrT("src") ?? "" }
+            let avatar = avatarRaw.contains("empty.jpg") ? "" : EsjzoneURL.resolveImageURL(avatarRaw, baseURL: baseURL)
+            result.append(ChatMessageItem(
+                id: "fallback-\(index)-\(plain.prefix(24))",
+                authorName: element.q1(".comment-title, .media-heading")?.txt() ?? "",
+                avatarUrl: avatar,
+                date: element.q1(".comment-meta")?.txt() ?? "",
+                text: plain,
+                isSelf: isSelf,
+                isRead: false
+            ))
+        }
+        return result
     }
 }
 

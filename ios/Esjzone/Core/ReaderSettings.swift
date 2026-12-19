@@ -326,6 +326,7 @@ struct ReaderPreferences: Codable, Equatable {
     var brightness: Double = 1.0
     var eyeProtection: Bool = false
     var showChapterName: Bool = true
+    var toolbarTapProtection: Bool = false
     var tapLayout: TapLayout = .nineGrid
     var nineGridActions: [TapAction] = TapLayout.defaultActions(for: .nineGrid)
     var topBottomActions: [TapAction] = TapLayout.defaultActions(for: .topBottomThirds)
@@ -335,7 +336,7 @@ struct ReaderPreferences: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case theme, font, fontSize, lineSpacing, paragraphSpacing, horizontalPadding
-        case firstLineIndent, brightness, eyeProtection, showChapterName
+        case firstLineIndent, brightness, eyeProtection, showChapterName, toolbarTapProtection
         case tapLayout, nineGridActions, topBottomActions, thirdsActions
     }
 
@@ -351,6 +352,7 @@ struct ReaderPreferences: Codable, Equatable {
         brightness = try c.decodeIfPresent(Double.self, forKey: .brightness) ?? 1.0
         eyeProtection = try c.decodeIfPresent(Bool.self, forKey: .eyeProtection) ?? false
         showChapterName = try c.decodeIfPresent(Bool.self, forKey: .showChapterName) ?? true
+        toolbarTapProtection = try c.decodeIfPresent(Bool.self, forKey: .toolbarTapProtection) ?? false
         tapLayout = (try? c.decodeIfPresent(TapLayout.self, forKey: .tapLayout)) ?? .nineGrid
         nineGridActions = Self.normalized(try? c.decodeIfPresent([TapAction].self, forKey: .nineGridActions), layout: .nineGrid)
         topBottomActions = Self.normalized(try? c.decodeIfPresent([TapAction].self, forKey: .topBottomActions), layout: .topBottomThirds)

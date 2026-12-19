@@ -107,27 +107,32 @@ struct NovelListView: View {
         _model = State(initialValue: PagedNovelModel(source: .category(category: category, sort: sort)))
     }
 
+    private var visibleItems: [NovelCard] {
+        store.visibleCards(model.items)
+    }
+
     var body: some View {
+        let items = visibleItems
         ScrollView {
-            if model.items.isEmpty && model.isLoading {
+            if items.isEmpty && model.isLoading {
                 LoadingStateView()
-            } else if let error = model.error, model.items.isEmpty {
+            } else if let error = model.error, items.isEmpty {
                 ErrorRetryView(message: error) {
                     Task { await model.load(store: store, force: true) }
                 }
-            } else if model.items.isEmpty && model.loaded {
+            } else if items.isEmpty && model.loaded {
                 EmptyStateView(icon: "books.vertical", title: "暂无小说", message: "稍后再来看看吧")
             } else {
                 LazyVStack(spacing: 14) {
                     if layout == .grid {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), spacing: 14)], spacing: 18) {
-                            ForEach(model.items) { card in
+                            ForEach(items) { card in
                                 NavigationLink(value: AppRoute.novel(url: card.url, name: card.name)) {
                                     NovelGridCard(card: card, width: 108)
                                 }
                                 .buttonStyle(.plain)
                                 .onAppear {
-                                    if card.id == model.items.last?.id {
+                                    if card.id == items.last?.id {
                                         Task { await model.loadMore(store: store) }
                                     }
                                 }
@@ -136,17 +141,17 @@ struct NovelListView: View {
                         .padding(.horizontal, 16)
                     } else {
                         LazyVStack(spacing: 0) {
-                            ForEach(model.items) { card in
+                            ForEach(items) { card in
                                 NavigationLink(value: AppRoute.novel(url: card.url, name: card.name)) {
                                     NovelListRow(card: card)
                                 }
                                 .buttonStyle(.plain)
                                 .onAppear {
-                                    if card.id == model.items.last?.id {
+                                    if card.id == items.last?.id {
                                         Task { await model.loadMore(store: store) }
                                     }
                                 }
-                                if card.id != model.items.last?.id {
+                                if card.id != items.last?.id {
                                     Divider().padding(.leading, 76)
                                 }
                             }
@@ -162,8 +167,8 @@ struct NovelListView: View {
                         }
                         .buttonStyle(.glass)
                         .padding(.vertical, 6)
-                    } else if !model.items.isEmpty {
-                        Text("已经到底了")
+                    } else if !items.isEmpty {
+                        Text(store.convert("已经到底了"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .padding(.vertical, 12)
@@ -173,7 +178,7 @@ struct NovelListView: View {
             }
         }
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
-        .navigationTitle(title)
+        .navigationTitle(store.convert(title))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

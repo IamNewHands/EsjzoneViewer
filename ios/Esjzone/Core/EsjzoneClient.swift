@@ -876,6 +876,452 @@ final class EsjzoneClient: @unchecked Sendable {
         let html = try await getPage(auth: auth, url: url, maxAge: PageCacheTTL.accountList, forceRefresh: forceRefresh, kind: .account)
         return HTMLParsers.parseSystemMessages(html, baseURL: url)
     }
+
+    // MARK: - Chapter like / tag index
+
+    func likeChapter(auth: AuthContext, chapterURL: String) async throws -> Int {
+        guard auth.loggedIn else { throw EsjError.notLoggedIn }
+        let base = EsjzoneURL.baseForSession(auth)
+        let resolved = EsjzoneURL.resolve(chapterURL, base: base)
+        guard !resolved.isEmpty, let ids = EsjzoneURL.forumIds(from: resolved) else { throw EsjError.invalidURL }
+        let token = try await requestAuthToken(auth: auth, url: resolved)
+        let endpoint = EsjzoneURL.resolve("/inc/forum_likes.php", base: base)
+        let body = try await postForm(
+            url: endpoint,
+            form: [("code", ids.board), ("id", ids.thread)],
+            auth: auth,
+            headers: [
+                "Authorization": token,
+                "Referer": resolved,
+                "Origin": base,
+                "X-Requested-With": "XMLHttpRequest",
+                "Accept": "application/json, text/javascript, */*; q=0.01"
+            ]
+        )
+        guard let payload = jsonObject(body) else { throw EsjError.parse("点赞响应无效") }
+        let status = intValue(payload["status"])
+        guard status == 200 else {
+            let message = stringValue(payload["msg"]).nonEmpty ?? "点赞失败"
+            throw EsjError.parse(message)
+        }
+        return intValue(payload["likes"]) ?? 0
+    }
+
+    func fetchTagPage(auth: AuthContext, tag: String, page: Int, forceRefresh: Bool = false) async throws -> (ids: [String], totalPages: Int) {
+        let url = EsjzoneURL.tagIndexURL(tag: tag, page: page, domain: auth.domain)
+        let html = try await getPage(auth: auth, url: url, maxAge: PageCacheTTL.search, forceRefresh: forceRefresh, kind: .search)
+        let result = try HTMLParsers.parseListPage(html, baseURL: url)
+        let ids = result.cards.compactMap { EsjzoneURL.novelId(from: $0.url) }
+        return (ids, result.totalPages)
+    }
+
+    // MARK: - Comments interaction
+
+    private func jsonObject(_ body: String) -> [String: Any]? {
+        guard let data = body.data(using: .utf8) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    private func stringValue(_ raw: Any?) -> String {
+        if let value = raw as? String { return value }
+        if let value = raw as? NSNumber { return value.stringValue }
+        if let value = raw as? Int { return String(value) }
+        if let value = raw as? Double { return String(value) }
+        return raw.map { "\($0)" } ?? ""
+    }
+
+    private func intValue(_ raw: Any?) -> Int? {
+        if let value = raw as? Int { return value }
+        if let value = raw as? NSNumber { return value.intValue }
+        if let value = raw as? Double { return Int(value) }
+        if let value = raw as? String { return Int(value.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        return nil
+    }
+
+    private func htmlEscape(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+    }
+
+    private func dataType(for url: String) -> String {
+        if url.contains("/forum/") || url.contains("/read/") { return "forum" }
+        return "books"
+    }
+
+    private func actionMessage(payload: [String: Any], fallback: String) -> String {
+        let swal = stringValue(payload["swal"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !swal.isEmpty { return swal }
+        let msg = stringValue(payload["msg"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !msg.isEmpty { return msg }
+        return fallback
+    }
+
+    func postComment(
+        auth: AuthContext,
+        pageURL: String,
+        content: String,
+        replyTo: String? = nil,
+        nickname: String? = nil
+    ) async -> CommentActionResult {
+        guard auth.loggedIn else { return CommentActionResult(success: false, message: "请先登录") }
+        let base = EsjzoneURL.baseForSession(auth)
+        let target = EsjzoneURL.resolve(pageURL, base: base)
+        guard !target.isEmpty else { return CommentActionResult(success: false, message: "链接无效") }
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return CommentActionResult(success: false, message: "请输入评论内容") }
+        let data = dataType(for: target)
+        if data == "forum" {
+            _ = try? await getPage(auth: auth, url: target, maxAge: 0, forceRefresh: true, kind: .chapter)
+        }
+        var token = (try? await requestAuthToken(auth: auth, url: target)) ?? ""
+        if token.isEmpty {
+            token = (try? await requestAuthToken(auth: auth, url: EsjzoneURL.resolve("/my/login", base: base))) ?? ""
+        }
+        let bodyContent = htmlEscape(trimmed).replacingOccurrences(of: "\n", with: "<br>")
+        let html = "<p>\(bodyContent)</p>"
+        var form: [(String, String)] = [("content", html), ("data", data)]
+        var forumID = "0"
+        if data == "forum" {
+            if let ids = EsjzoneURL.forumIds(from: target) { forumID = ids.thread }
+            form.append(("forum_id", forumID))
+        }
+        if let replyTo = replyTo?.trimmingCharacters(in: .whitespacesAndNewlines), !replyTo.isEmpty {
+            form.append(("reply", replyTo))
+            if data != "forum" { form.append(("forum_id", forumID)) }
+        }
+        if let nickname = nickname?.trimmingCharacters(in: .whitespacesAndNewlines), !nickname.isEmpty {
+            form.append(("nickname", nickname))
+        }
+        do {
+            let body = try await postForm(
+                url: EsjzoneURL.resolve("/inc/forum_reply.php", base: base),
+                form: form,
+                auth: auth,
+                headers: [
+                    "Authorization": token,
+                    "Referer": target,
+                    "Origin": base,
+                    "X-Requested-With": "XMLHttpRequest",
+                    "Accept": "application/json, text/javascript, */*; q=0.01"
+                ]
+            )
+            guard let payload = jsonObject(body) else {
+                if body.contains("login") || body.contains("登入") {
+                    return CommentActionResult(success: false, message: "发表失败，请确认登录状态")
+                }
+                return CommentActionResult(success: false, message: "服务器响应无效")
+            }
+            let status = intValue(payload["status"])
+            let msg = actionMessage(payload: payload, fallback: "")
+            let reload = stringValue(payload["reload"])
+            let anchor = stringValue(payload["anchor"])
+            let comments = stringValue(payload["comments"])
+            let url = stringValue(payload["url"])
+            let id = stringValue(payload["id"])
+            let isExplicitError = status == 303 || status == 403 || url.contains("login") ||
+                msg.contains("請先登入") || msg.contains("请先登录") || msg.contains("未登入") || msg.contains("未登录") ||
+                msg.contains("失敗") || msg.contains("失败") || msg.contains("禁止") || msg.contains("權限") || msg.contains("权限")
+            let isSuccess = !isExplicitError && (reload == "1" || reload == "true" ||
+                !comments.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                (!anchor.isEmpty && anchor != "#") || !id.isEmpty ||
+                msg.contains("成功") || msg.contains("已送出") || msg.contains("感謝") || msg.contains("发表") || msg.contains("發布"))
+            if isSuccess {
+                return CommentActionResult(success: true, message: msg.isEmpty ? "评论已发表" : msg)
+            }
+            return CommentActionResult(success: false, message: msg.isEmpty ? "发表失败，请稍后重试" : msg)
+        } catch {
+            return CommentActionResult(success: false, message: (error as? EsjError)?.localizedDescription ?? error.localizedDescription)
+        }
+    }
+
+    func deleteComment(auth: AuthContext, pageURL: String, commentID: String, type: String = "reply") async -> CommentActionResult {
+        guard auth.loggedIn else { return CommentActionResult(success: false, message: "请先登录") }
+        let base = EsjzoneURL.baseForSession(auth)
+        let target = EsjzoneURL.resolve(pageURL, base: base)
+        guard !target.isEmpty else { return CommentActionResult(success: false, message: "链接无效") }
+        let data = dataType(for: target)
+        _ = try? await getPage(auth: auth, url: target, maxAge: 0, forceRefresh: true, kind: data == "forum" ? .chapter : .detail)
+        var token = (try? await requestAuthToken(auth: auth, url: target)) ?? ""
+        if token.isEmpty {
+            token = (try? await requestAuthToken(auth: auth, url: EsjzoneURL.resolve("/my/login", base: base))) ?? ""
+        }
+        let rid = commentID.split(separator: "-").first.map(String.init) ?? commentID
+        let endpoint = target.contains("guestbook")
+            ? EsjzoneURL.resolve("/inc/ga_del.php", base: base)
+            : EsjzoneURL.resolve("/inc/forum_del.php", base: base)
+        let headers = [
+            "Authorization": token,
+            "Referer": target,
+            "Origin": base,
+            "X-Requested-With": "XMLHttpRequest",
+            "Accept": "application/json, text/javascript, */*; q=0.01"
+        ]
+        let variants: [[(String, String)]] = type == "post"
+            ? [[("type", "post"), ("data", data), ("rid", rid)]]
+            : [
+                [("type", ""), ("data", data), ("rid", rid)],
+                [("type", "reply"), ("data", data), ("rid", rid)],
+                [("data", data), ("rid", rid)]
+            ]
+        for form in variants {
+            do {
+                let body = try await postForm(url: endpoint, form: form, auth: auth, headers: headers)
+                if let payload = jsonObject(body), intValue(payload["status"]) == 200 {
+                    return CommentActionResult(success: true, message: actionMessage(payload: payload, fallback: "已删除评论"))
+                }
+            } catch {
+                continue
+            }
+        }
+        return CommentActionResult(success: false, message: "删除失败，请确认是否为本人评论或登录状态")
+    }
+
+    func reportComment(auth: AuthContext, pageURL: String, commentID: String, category: String, memo: String) async -> CommentActionResult {
+        guard auth.loggedIn else { return CommentActionResult(success: false, message: "请先登录") }
+        let base = EsjzoneURL.baseForSession(auth)
+        let target = EsjzoneURL.resolve(pageURL, base: base)
+        guard !target.isEmpty else { return CommentActionResult(success: false, message: "链接无效") }
+        let data = dataType(for: target)
+        let token = (try? await requestAuthToken(auth: auth, url: target)) ?? ""
+        let rid = commentID.split(separator: "-").first.map(String.init) ?? commentID
+        do {
+            let body = try await postForm(
+                url: EsjzoneURL.resolve("/inc/forum_report.php", base: base),
+                form: [("category", category), ("rid", rid), ("data", data), ("memo", memo)],
+                auth: auth,
+                headers: [
+                    "Authorization": token,
+                    "Referer": target,
+                    "Origin": base,
+                    "X-Requested-With": "XMLHttpRequest",
+                    "Accept": "application/json, text/javascript, */*; q=0.01"
+                ]
+            )
+            if let payload = jsonObject(body) {
+                let status = intValue(payload["status"])
+                let msg = actionMessage(payload: payload, fallback: "举报已提交")
+                let success = status == 200 || payload["swal"] != nil || msg.contains("成功") || msg.contains("感謝") || msg.contains("已")
+                return CommentActionResult(success: success, message: msg)
+            }
+            return CommentActionResult(success: true, message: "举报已提交")
+        } catch {
+            return CommentActionResult(success: false, message: (error as? EsjError)?.localizedDescription ?? error.localizedDescription)
+        }
+    }
+
+    // MARK: - Forum board / thread
+
+    private func authorizedGet(url: String, auth: AuthContext, headers: [String: String]) async throws -> String {
+        guard let parsed = URL(string: url) else { throw EsjError.invalidURL }
+        var request = URLRequest(url: parsed)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 20
+        var allHeaders = baseHeaders()
+        allHeaders["Accept"] = "application/json, text/javascript, */*; q=0.01"
+        allHeaders["X-Requested-With"] = "XMLHttpRequest"
+        for (key, value) in headers { allHeaders[key] = value }
+        let cookieHeader = cookieHeader(for: parsed)
+        if !cookieHeader.isEmpty { allHeaders["Cookie"] = cookieHeader }
+        for (key, value) in allHeaders { request.setValue(value, forHTTPHeaderField: key) }
+        let (data, http, redirectCookies) = try await perform(request)
+        if let host = parsed.host, let domain = sessionDomain(for: host) {
+            var cookies = redirectCookies
+            cookies = mergeCookieDictionaries(cookies, extractSetCookies(http, url: parsed))
+            if !cookies.isEmpty { SessionStore.shared.mergeCookies(domain: domain, cookies: cookies) }
+        }
+        guard (200...299).contains(http.statusCode) else { throw EsjError.http(http.statusCode) }
+        return decodeText(data, contentType: http.value(forHTTPHeaderField: "Content-Type"))
+    }
+
+    func fetchForumPosts(auth: AuthContext, forumURL: String, forceRefresh: Bool = false) async throws -> [ForumPost] {
+        let base = EsjzoneURL.baseForSession(auth)
+        let resolved = EsjzoneURL.resolve(forumURL, base: base)
+        guard !resolved.isEmpty else { throw EsjError.invalidURL }
+        let html = try await getPage(auth: auth, url: resolved, maxAge: PageCacheTTL.detail, forceRefresh: forceRefresh, kind: .generic)
+        var total = 0
+        if let doc = HTMLParsers.parseDocument(html, baseURL: resolved) {
+            let dataURL = doc.q1("#dataTable")?.attrT("data-url") ?? ""
+            if let raw = HTMLParsers.firstMatch(in: dataURL, pattern: "=([0-9]+)") {
+                total = Int(raw) ?? 0
+            }
+        }
+        let totalRows = min(max(20, ((max(total, 1) + 19) / 20) * 20), 1000)
+        let limit = min(max(total, 20), 1000)
+        let token = (try? await requestAuthToken(auth: auth, url: resolved)) ?? ""
+        var components = URLComponents(string: base + "/inc/forum_list_data.php")
+        components?.queryItems = [
+            URLQueryItem(name: "totalRows", value: "\(totalRows)"),
+            URLQueryItem(name: "sort", value: "cdate"),
+            URLQueryItem(name: "order", value: "asc"),
+            URLQueryItem(name: "offset", value: "0"),
+            URLQueryItem(name: "limit", value: "\(limit)")
+        ]
+        guard let endpoint = components?.url?.absoluteString else { return [] }
+        let body = try await authorizedGet(url: endpoint, auth: auth, headers: ["Authorization": token, "Referer": resolved, "Origin": base])
+        guard let payload = jsonObject(body), intValue(payload["status"]) == 200 else { return [] }
+        let rawRows = (payload["rows"] as? [[String: Any]]) ?? []
+        return HTMLParsers.parseForumRows(rawRows, baseURL: resolved)
+    }
+
+    func fetchForumThread(auth: AuthContext, url: String, forceRefresh: Bool = false) async throws -> (title: String, blocks: [ReaderBlock], comments: [Comment]) {
+        let base = EsjzoneURL.baseForSession(auth)
+        let resolved = EsjzoneURL.resolve(url, base: base)
+        guard !resolved.isEmpty else { throw EsjError.invalidURL }
+        let html = try await getPage(auth: auth, url: resolved, maxAge: PageCacheTTL.detail, forceRefresh: forceRefresh, kind: .chapter)
+        guard let doc = HTMLParsers.parseDocument(html, baseURL: resolved) else { throw EsjError.parse("贴文解析失败") }
+        let title = doc.q1("h2")?.txt() ?? ""
+        let contentElement = HTMLParsers.selectChapterContent(doc) ?? doc.q1(".forum-content")
+        var blocks: [ReaderBlock] = []
+        if let contentElement = contentElement {
+            blocks = ContentParser.parseBlocks(from: contentElement, baseURL: resolved)
+        }
+        let comments = HTMLParsers.parseComments(doc, baseURL: resolved)
+        return (title, blocks, comments)
+    }
+
+    // MARK: - Account lists / messages
+
+    func fetchAccountItems(auth: AuthContext, kind: AccountListKind, forceRefresh: Bool = false) async throws -> [AccountListItem] {
+        let base = EsjzoneURL.baseForSession(auth)
+        let url = EsjzoneURL.resolve(kind.path, base: base)
+        let html = try await getPage(auth: auth, url: url, maxAge: PageCacheTTL.accountList, forceRefresh: forceRefresh, kind: .account)
+        if kind == .messages {
+            return HTMLParsers.parseMessageConversations(html, baseURL: url)
+        }
+        return HTMLParsers.parseAccountItems(html, baseURL: url)
+    }
+
+    func fetchPrivateMessageThread(auth: AuthContext, chatDataID: String, targetName: String = "", pageURL: String? = nil) async throws -> MessageThread {
+        guard auth.loggedIn else { throw EsjError.notLoggedIn }
+        let base = EsjzoneURL.baseForSession(auth)
+        let page = EsjzoneURL.resolve(pageURL ?? "/my/message", base: base)
+        let token = (try? await requestAuthToken(auth: auth, url: page)) ?? ""
+        let body = try await postForm(
+            url: EsjzoneURL.resolve("/inc/load_msg.php", base: base),
+            form: [("uid", chatDataID)],
+            auth: auth,
+            headers: [
+                "Authorization": token,
+                "Referer": page,
+                "Origin": base,
+                "X-Requested-With": "XMLHttpRequest",
+                "Accept": "application/json, text/javascript, */*; q=0.01"
+            ]
+        )
+        guard let payload = jsonObject(body) else { throw EsjError.parse("私信响应无效") }
+        guard intValue(payload["status"]) == 200 else {
+            throw EsjError.parse(actionMessage(payload: payload, fallback: "加载私信失败"))
+        }
+        let room = stringValue(payload["room"])
+        let uid = stringValue(payload["uid"])
+        let html = stringValue(payload["html"])
+        let messages = HTMLParsers.parseChatMessages(html, baseURL: base)
+        let title = targetName.isEmpty ? "私信对话" : "与 \(targetName) 的对话"
+        return MessageThread(room: room, uid: uid, title: title, targetName: targetName, sendEndpoint: "mem_msg", messages: messages)
+    }
+
+    func sendPrivateMessage(auth: AuthContext, room: String, uid: String, content: String) async -> CommentActionResult {
+        guard auth.loggedIn else { return CommentActionResult(success: false, message: "请先登录") }
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return CommentActionResult(success: false, message: "请输入私信内容") }
+        if trimmed.count > 500 { return CommentActionResult(success: false, message: "私信内容不可超过 500 字") }
+        let base = EsjzoneURL.baseForSession(auth)
+        let page = EsjzoneURL.resolve("/my/message", base: base)
+        let token = (try? await requestAuthToken(auth: auth, url: page)) ?? ""
+        let formatted = htmlEscape(trimmed)
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: "\n", with: "<br>")
+        do {
+            let body = try await postForm(
+                url: EsjzoneURL.resolve("/inc/mem_msg.php", base: base),
+                form: [("room", room), ("uid", uid), ("content", formatted)],
+                auth: auth,
+                headers: [
+                    "Authorization": token,
+                    "Referer": page,
+                    "Origin": base,
+                    "X-Requested-With": "XMLHttpRequest",
+                    "Accept": "application/json, text/javascript, */*; q=0.01"
+                ]
+            )
+            if let payload = jsonObject(body) {
+                let status = intValue(payload["status"])
+                let messageHTML = stringValue(payload["message"])
+                let msg = actionMessage(payload: payload, fallback: "")
+                let success = !messageHTML.isEmpty || (status == 200 && msg.isEmpty)
+                return CommentActionResult(success: success, message: msg.isEmpty ? (success ? "私信已发送" : "私信发送失败") : msg)
+            }
+            return CommentActionResult(success: false, message: "服务器响应无效")
+        } catch {
+            return CommentActionResult(success: false, message: (error as? EsjError)?.localizedDescription ?? error.localizedDescription)
+        }
+    }
+
+    // MARK: - Profile edit / public profile
+
+    func fetchProfileEdit(auth: AuthContext, forceRefresh: Bool = true) async throws -> ProfileEditData {
+        let base = EsjzoneURL.baseForSession(auth)
+        let url = EsjzoneURL.resolve("/my/profile", base: base)
+        let html = try await getPage(auth: auth, url: url, maxAge: 0, forceRefresh: forceRefresh, kind: .account)
+        return HTMLParsers.parseProfileEdit(html, baseURL: url)
+    }
+
+    func updateProfile(auth: AuthContext, data: ProfileEditData, password: String?, confirmPassword: String?) async -> CommentActionResult {
+        guard auth.loggedIn else { return CommentActionResult(success: false, message: "请先登录") }
+        let base = EsjzoneURL.baseForSession(auth)
+        let page = EsjzoneURL.resolve("/my/profile", base: base)
+        let token = (try? await requestAuthToken(auth: auth, url: page)) ?? ""
+        var form: [(String, String)] = [
+            ("nickname", data.nickname.trimmingCharacters(in: .whitespacesAndNewlines)),
+            ("old_nick", data.oldNick.trimmingCharacters(in: .whitespacesAndNewlines)),
+            ("age", data.age),
+            ("open_msg", data.openMsg),
+            ("display_post", data.displayPost),
+            ("blacklist", data.blacklist),
+            ("rmlist", data.rmlist),
+            ("content", data.bio)
+        ]
+        if let password = password?.trimmingCharacters(in: .whitespacesAndNewlines), !password.isEmpty {
+            form.append(("pwd", password))
+            form.append(("pwd2", confirmPassword?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""))
+        }
+        do {
+            let body = try await postForm(
+                url: EsjzoneURL.resolve("/inc/mem_edit.php", base: base),
+                form: form,
+                auth: auth,
+                headers: [
+                    "Authorization": token,
+                    "Referer": page,
+                    "Origin": base,
+                    "X-Requested-With": "XMLHttpRequest",
+                    "Accept": "application/json, text/javascript, */*; q=0.01"
+                ]
+            )
+            if let payload = jsonObject(body) {
+                let status = intValue(payload["status"])
+                let msg = actionMessage(payload: payload, fallback: "个人资料已保存")
+                let success = status == 200 || status == 1 || payload["swal"] != nil || msg.contains("成功") || msg.contains("已")
+                return CommentActionResult(success: success, message: msg)
+            }
+            return CommentActionResult(success: true, message: "个人资料已保存")
+        } catch {
+            return CommentActionResult(success: false, message: (error as? EsjError)?.localizedDescription ?? error.localizedDescription)
+        }
+    }
+
+    func fetchUserProfile(auth: AuthContext, uid: String, forceRefresh: Bool = false) async throws -> UserProfile {
+        let base = EsjzoneURL.baseForSession(auth)
+        var url = EsjzoneURL.resolve("/my/profile.html", base: base)
+        if !uid.isEmpty { url += "?uid=\(uid)" }
+        let html = try await getPage(auth: auth, url: url, maxAge: PageCacheTTL.profile, forceRefresh: forceRefresh, kind: .account)
+        var profile = HTMLParsers.parseProfile(html, baseURL: url)
+        if profile.uid == nil, !uid.isEmpty { profile.uid = uid }
+        return profile
+    }
 }
 
 private extension String {

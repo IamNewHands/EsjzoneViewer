@@ -205,6 +205,14 @@ struct ReaderSettingsSheet: View {
                 Label("显示章节标题", systemImage: "textformat")
             }
             .padding(.vertical, 10)
+            Divider()
+            Toggle(isOn: Binding(
+                get: { store.reader.toolbarTapProtection },
+                set: { value in store.updateReader { $0.toolbarTapProtection = value } }
+            )) {
+                Label("点击防误触（单击切换菜单，双击执行操作）", systemImage: "hand.tap")
+            }
+            .padding(.vertical, 10)
         }
         .tint(store.palette.accent)
         .padding(.horizontal, 14)
@@ -343,6 +351,7 @@ struct ReaderTOCSheet: View {
     let isLoading: Bool
     let onSelect: (Chapter) -> Void
 
+    @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var descending = false
@@ -369,7 +378,7 @@ struct ReaderTOCSheet: View {
                                     onSelect(chapter)
                                 } label: {
                                     HStack(spacing: 8) {
-                                        Text(chapter.name)
+                                        Text(store.convert(chapter.name))
                                             .font(.subheadline.weight(current ? .semibold : .regular))
                                             .foregroundStyle(current ? Color.accentColor : Color.primary)
                                             .lineLimit(2)
@@ -385,13 +394,13 @@ struct ReaderTOCSheet: View {
                                 .buttonStyle(.plain)
                             }
                         } header: {
-                            Text("共 \(chapters.count) 章")
+                            Text(store.convert("共 \(chapters.count) 章"))
                         }
                     }
                     .listStyle(.plain)
                 }
             }
-            .navigationTitle(currentChapter.name)
+            .navigationTitle(store.convert(currentChapter.name))
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索章节")
             .toolbar {
@@ -436,7 +445,7 @@ struct ReaderBookmarksSheet: View {
                             } label: {
                                 VStack(alignment: .leading, spacing: 5) {
                                     HStack {
-                                        Text(bookmark.chapterName)
+                                        Text(store.convert(bookmark.chapterName))
                                             .font(.subheadline.weight(.semibold))
                                             .foregroundStyle(Color.primary)
                                             .lineLimit(1)
@@ -446,7 +455,7 @@ struct ReaderBookmarksSheet: View {
                                             .foregroundStyle(.secondary)
                                     }
                                     if !bookmark.excerpt.isEmpty {
-                                        Text(bookmark.excerpt)
+                                        Text(store.convert(bookmark.excerpt))
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                             .lineLimit(2)

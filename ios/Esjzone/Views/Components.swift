@@ -118,6 +118,7 @@ struct CachedAvatarView: View {
     let accent: Color
     var size: CGFloat = 64
 
+    @Environment(AppStore.self) private var store
     @State private var image: UIImage?
     @State private var loadedURL = ""
 
@@ -146,12 +147,17 @@ struct CachedAvatarView: View {
         .frame(width: size, height: size)
         .clipShape(Circle())
         .overlay(Circle().strokeBorder(accent.opacity(0.35), lineWidth: 2))
-        .task(id: normalized) {
+        .task(id: "\(normalized)|\(store.lowDataMode)") {
+            if store.lowDataMode {
+                image = nil
+                return
+            }
             await load()
         }
     }
 
     private var displayImage: UIImage? {
+        if store.lowDataMode { return nil }
         if let image { return image }
         guard !normalized.isEmpty else { return nil }
         let key = ImagePipeline.cacheKey(url: normalized, maxPixel: size, scale: UIScreen.main.scale)
@@ -186,6 +192,7 @@ struct CoverImage: View {
     var height: CGFloat
     var cornerRadius: CGFloat = 12
 
+    @Environment(AppStore.self) private var store
     @State private var image: UIImage?
     @State private var loadedURL: String = ""
 
@@ -207,13 +214,21 @@ struct CoverImage: View {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
         )
-        .task(id: url) {
+        .task(id: "\(url)|\(store.lowDataMode)") {
+            if store.lowDataMode {
+                image = nil
+                return
+            }
             await load()
         }
     }
 
     @MainActor
     private func load() async {
+        if store.lowDataMode {
+            image = nil
+            return
+        }
         if loadedURL != url {
             loadedURL = url
             image = nil
@@ -267,6 +282,7 @@ struct CoverImage: View {
 struct NovelGridCard: View {
     let card: NovelCard
     var width: CGFloat = 112
+    @Environment(AppStore.self) private var store
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -282,14 +298,14 @@ struct NovelGridCard: View {
                         .padding(6)
                 }
             }
-            Text(card.name)
+            Text(store.convert(card.name))
                 .font(.footnote.weight(.medium))
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
                 .foregroundStyle(.primary)
                 .frame(width: width, alignment: .leading)
             if let latest = card.latestTitle, !latest.isEmpty {
-                Text(latest)
+                Text(store.convert(latest))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -314,24 +330,25 @@ struct NovelGridCard: View {
 struct NovelListRow: View {
     let card: NovelCard
     var showAuthor: Bool = true
+    @Environment(AppStore.self) private var store
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             CoverImage(url: card.coverUrl, width: 64, height: 92, cornerRadius: 10)
             VStack(alignment: .leading, spacing: 5) {
-                Text(card.name)
+                Text(store.convert(card.name))
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                     .foregroundStyle(.primary)
                 if showAuthor, let author = card.author, !author.isEmpty {
-                    Label(author, systemImage: "person")
+                    Label(store.convert(author), systemImage: "person")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
                 if let latest = card.latestTitle, !latest.isEmpty {
-                    Label(latest, systemImage: "clock")
+                    Label(store.convert(latest), systemImage: "clock")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -361,6 +378,7 @@ struct NovelListRow: View {
 struct SectionHeader<Trailing: View>: View {
     let title: String
     let trailing: Trailing
+    @Environment(AppStore.self) private var store
 
     init(_ title: String, @ViewBuilder trailing: () -> Trailing) {
         self.title = title
@@ -369,7 +387,7 @@ struct SectionHeader<Trailing: View>: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(title)
+            Text(store.convert(title))
                 .font(.title3.weight(.bold))
             Spacer()
             trailing
@@ -569,29 +587,39 @@ struct ToastOverlay: View {
 
 struct CommentRow: View {
     let comment: Comment
+    @Environment(AppStore.self) private var store
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             avatar
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
-                    Text(comment.authorName ?? "匿名")
-                        .font(.subheadline.weight(.semibold))
+                    if let uid = comment.authorUid, !uid.isEmpty {
+                        NavigationLink(value: AppRoute.userProfile(uid: uid, name: comment.authorName ?? "")) {
+                            Text(store.convert(comment.authorName ?? "匿名"))
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(store.palette.accent)
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Text(store.convert(comment.authorName ?? "匿名"))
+                            .font(.subheadline.weight(.semibold))
+                    }
                     if let floor = comment.floor, !floor.isEmpty {
-                        Text(floor)
+                        Text(store.convert(floor))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
                     if let date = comment.createdAt, !date.isEmpty {
-                        Text(date)
+                        Text(store.convert(date))
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
                 }
                 if let quoted = comment.quotedContentText, !quoted.isEmpty {
-                    Text(quoted)
+                    Text(store.convert(quoted))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(3)
@@ -610,34 +638,11 @@ struct CommentRow: View {
     }
 
     private var avatar: some View {
-        Group {
-            if let urlString = comment.authorAvatarUrl, !urlString.isEmpty, let url = URL(string: urlString) {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                    } else {
-                        avatarPlaceholder
-                    }
-                }
-            } else {
-                avatarPlaceholder
-            }
-        }
-        .frame(width: 34, height: 34)
-        .clipShape(Circle())
-    }
-
-    private var avatarPlaceholder: some View {
-        ZStack {
-            Color.accentColor.opacity(0.16)
-            Image(systemName: "person.fill")
-                .font(.system(size: 15))
-                .foregroundStyle(.secondary)
-        }
+        CachedAvatarView(urlString: comment.authorAvatarUrl ?? "", accent: store.palette.accent, size: 34)
     }
 
     private var commentText: AttributedString {
-        let text = comment.contentText
+        let text = store.convert(comment.contentText)
         guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else {
             return AttributedString(text)
         }

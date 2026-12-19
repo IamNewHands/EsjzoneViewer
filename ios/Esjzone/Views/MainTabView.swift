@@ -6,20 +6,31 @@ struct MainTabView: View {
     var body: some View {
         @Bindable var store = store
         TabView(selection: $store.selectedTab) {
-            Tab("主页", systemImage: "house.fill", value: AppTab.home) {
+            Tab(value: AppTab.home) {
                 HomeView()
+            } label: {
+                Label(store.convert("主页"), systemImage: "house.fill")
             }
-            Tab("历史", systemImage: "clock.arrow.circlepath", value: AppTab.history) {
+            Tab(value: AppTab.history) {
                 HistoryView()
+            } label: {
+                Label(store.convert("历史"), systemImage: "clock.arrow.circlepath")
             }
-            Tab("书架", systemImage: "books.vertical.fill", value: AppTab.bookshelf) {
+            Tab(value: AppTab.bookshelf) {
                 BookshelfView()
+            } label: {
+                Label(store.convert("书架"), systemImage: "books.vertical.fill")
             }
-            Tab("我的", systemImage: "person.crop.circle.fill", value: AppTab.profile) {
+            Tab(value: AppTab.profile) {
                 ProfileView()
+            } label: {
+                Label(store.convert("我的"), systemImage: "person.crop.circle.fill")
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
+        .task {
+            await store.syncTagIndexes(force: false)
+        }
     }
 }
 
@@ -50,6 +61,20 @@ struct RouteDestinationView: View {
             SystemMessagesView()
         case .profileEdit(let url):
             ProfileEditWebView(urlString: url)
+        case .profileEditor:
+            ProfileEditView()
+        case .userProfile(let uid, let name):
+            UserProfileView(uid: uid, name: name)
+        case .forumBoard(let url, let title):
+            ForumBoardView(url: url, title: title)
+        case .forumThread(let url, let title):
+            ForumThreadView(url: url, title: title)
+        case .accountList(let kind):
+            AccountListView(kind: kind)
+        case .messageThread(let chatDataId, let title, let targetName, let targetUid):
+            MessageThreadView(chatDataId: chatDataId, title: title, targetName: targetName, targetUid: targetUid)
+        case .tagFilter:
+            TagFilterView()
         case .web(let url):
             SafariView(urlString: url)
         case .licenses:

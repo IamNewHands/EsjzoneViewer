@@ -117,6 +117,8 @@ struct NovelDetail: Codable, Hashable, Identifiable {
     var sourceUrl: String? = nil
     var comments: [Comment] = []
     var removed: Bool = false
+    var commentCount: Int? = nil
+    var rating: Double? = nil
 
     var id: String { url }
     var orderedChapters: [Chapter] { sections.flatMap { $0.chapters } }
@@ -167,6 +169,8 @@ struct ChapterContent: Codable, Hashable {
     var previous: Chapter? = nil
     var next: Chapter? = nil
     var source: ChapterSource = .esj
+    var likes: Int? = nil
+    var isLiked: Bool? = nil
 
     var excerpt: String {
         for block in blocks where block.kind == .paragraph {
@@ -190,6 +194,124 @@ struct Comment: Codable, Hashable, Identifiable {
     var createdAt: String? = nil
     var contentText: String = ""
     var quotedContentText: String? = nil
+    var authorUid: String? = nil
+    var replyParam: String? = nil
+    var canDelete: Bool? = nil
+    var canReply: Bool? = nil
+    var deleteType: String? = nil
+}
+
+struct CommentActionResult: Codable, Hashable {
+    var success: Bool
+    var message: String
+}
+
+struct ForumPost: Codable, Hashable, Identifiable {
+    var id: String
+    var title: String
+    var url: String
+    var date: String = ""
+    var views: String = ""
+    var lastReply: String = ""
+}
+
+struct AccountListItem: Codable, Hashable, Identifiable {
+    var title: String
+    var subtitle: String = ""
+    var extra: String = ""
+    var date: String = ""
+    var url: String = ""
+    var coverUrl: String = ""
+    var isUnread: Bool = false
+    var chatDataId: String = ""
+    var targetUid: String = ""
+    var targetName: String = ""
+    var sendEndpoint: String = "mem_msg"
+
+    var id: String { [title, url, chatDataId, date].joined(separator: "|") }
+}
+
+struct ChatMessageItem: Codable, Hashable, Identifiable {
+    var id: String = UUID().uuidString
+    var authorName: String = ""
+    var avatarUrl: String = ""
+    var date: String = ""
+    var text: String = ""
+    var isSelf: Bool = false
+    var isRead: Bool = false
+}
+
+struct MessageThread: Codable, Hashable {
+    var room: String = ""
+    var uid: String = ""
+    var title: String = ""
+    var targetName: String = ""
+    var sendEndpoint: String = "mem_msg"
+    var messages: [ChatMessageItem] = []
+}
+
+struct ProfileFormOption: Codable, Hashable, Identifiable {
+    var value: String
+    var label: String
+    var id: String { value + "|" + label }
+}
+
+struct ProfileEditData: Codable, Hashable {
+    var nickname: String = ""
+    var oldNick: String = ""
+    var email: String = ""
+    var avatarUrl: String = ""
+    var age: String = "0"
+    var openMsg: String = "1"
+    var displayPost: String = "1"
+    var blacklist: String = ""
+    var rmlist: String = ""
+    var bio: String = ""
+    var ageOptions: [ProfileFormOption] = []
+    var openMsgOptions: [ProfileFormOption] = []
+    var displayPostOptions: [ProfileFormOption] = []
+}
+
+struct TagIndex: Codable, Hashable {
+    var tag: String
+    var novelIds: [String] = []
+    var lastSync: Date? = nil
+}
+
+enum AccountListKind: String, CaseIterable, Identifiable, Hashable {
+    case posts
+    case replies
+    case messages
+    case records
+    case tickets
+    case fixed
+    case books
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .posts: return "我的贴文"
+        case .replies: return "我的回覆"
+        case .messages: return "私信"
+        case .records: return "经验记录"
+        case .tickets: return "问题与建议"
+        case .fixed: return "错漏字回报"
+        case .books: return "管理的小说"
+        }
+    }
+
+    var path: String {
+        switch self {
+        case .posts: return "/my/post"
+        case .replies: return "/my/reply"
+        case .messages: return "/my/message"
+        case .records: return "/my/record"
+        case .tickets: return "/my/ticket"
+        case .fixed: return "/my/fixed"
+        case .books: return "/my/book"
+        }
+    }
 }
 
 // MARK: - Account
@@ -201,6 +323,8 @@ struct UserProfile: Codable, Hashable {
     var level: String? = nil
     var registerDate: String? = nil
     var expRequired: Int? = nil
+    var uid: String? = nil
+    var bio: String? = nil
 }
 
 struct CloudFavorite: Codable, Hashable, Identifiable {
@@ -324,6 +448,13 @@ enum AppRoute: Hashable {
     case comments(pageUrl: String, title: String)
     case systemMessages
     case profileEdit(url: String)
+    case profileEditor
+    case userProfile(uid: String, name: String)
+    case forumBoard(url: String, title: String)
+    case forumThread(url: String, title: String)
+    case accountList(kind: AccountListKind)
+    case messageThread(chatDataId: String, title: String, targetName: String, targetUid: String)
+    case tagFilter
     case web(url: String)
     case licenses
 }

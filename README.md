@@ -29,7 +29,7 @@
 本仓库在 Android 版本基础上新增了原生 iOS 客户端，源码位于 [`ios/`](ios/)，由 [IamNewHands](https://github.com/IamNewHands/EsjzoneViewer) 移植，基于 Android 源项目 [breakyuna/EsjzoneViewer](https://github.com/breakyuna/EsjzoneViewer) 与原始项目 [DeeChael/Esjzone](https://github.com/DeeChael/Esjzone)。
 
 - **技术栈**：SwiftUI、Observation、SwiftSoup，最低支持 iOS 26.0，使用 Liquid Glass 原生控件（`glassEffect`、玻璃按钮、可收起 Tab Bar）。
-- **相对 Android 版本的主要差异**：界面与交互完全用 SwiftUI 重写；使用 Keychain 保存登录会话；阅读器支持九宫格 / 左右各半 / 上下各半等自定义点击区域；使用降采样图片管线与页面 / 章节 / 首页快照缓存提升流畅度；暂不包含 Android 版的论坛、简繁转换、字体下载、备份导出、应用内更新等功能。
+- **相对 Android 版本的主要差异**：界面与交互完全用 SwiftUI 重写；使用 Keychain 保存登录会话；阅读器支持九宫格 / 左右各半 / 上下各半等自定义点击区域；使用降采样图片管线与页面 / 章节 / 首页快照缓存提升流畅度；支持章节点赞、书籍讨论区、评论回复/举报/删除、私信、原生个人资料编辑、简繁转换、低流量模式、可配置标签过滤与应用内更新检查；暂不包含 Android 版的字体下载、备份导出等功能。
 - **构建与安装**：GitHub Actions 工作流 [`.github/workflows/ios-build.yml`](.github/workflows/ios-build.yml) 使用 Xcode 27 构建未签名包，并在 [Releases](https://github.com/IamNewHands/EsjzoneViewer/releases) 发布 `Esjzone-unsigned.ipa`；可用 Sideloadly、AltStore、ESign、爱思助手等工具自签安装。
 
 ---

@@ -5,6 +5,7 @@ struct ReaderStyleContext {
     let theme: ReaderTheme
     let colorScheme: ColorScheme
     let accent: Color
+    var variant: ChineseVariant = .original
 
     var foreground: Color { theme.foreground(colorScheme) }
     var secondary: Color { theme.secondary(colorScheme) }
@@ -23,7 +24,7 @@ enum ReaderTextRenderer {
             let size = CGFloat(min(max(rawSize, 10), 44))
             var font = preferences.font.font(size: size, weight: part.bold ? .bold : .regular)
             if part.italic { font = font.italic() }
-            var piece = Text(part.text).font(font)
+            var piece = Text(ChineseConverter.convert(part.text, variant: context.variant)).font(font)
             if part.underline { piece = piece.underline() }
             if part.strike { piece = piece.strikethrough() }
             if let color = part.color {
@@ -34,7 +35,7 @@ enum ReaderTextRenderer {
             }
             output = output + piece
             if let ruby = part.ruby, !ruby.isEmpty {
-                var rubyText = Text(ruby)
+                var rubyText = Text(ChineseConverter.convert(ruby, variant: context.variant))
                     .font(preferences.font.font(size: max(9, size * 0.45)))
                     .baselineOffset(size * 0.35)
                 if let color = part.color {
@@ -65,32 +66,42 @@ enum ReaderTextRenderer {
 
 struct ReaderBlockImageView: View {
     let url: URL
+    @Environment(AppStore.self) private var store
 
     var body: some View {
-        AsyncImage(url: url, transaction: Transaction(animation: .easeInOut(duration: 0.2))) { phase in
-            switch phase {
-            case .success(let image):
-                image
-                    .resizable()
-                    .scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            case .failure:
-                Label("图片加载失败", systemImage: "photo")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 18)
-                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            case .empty:
-                ZStack {
-                    Color.primary.opacity(0.04)
-                    ProgressView()
-                }
+        if store.lowDataMode {
+            Label("低流量模式已隐藏图片", systemImage: "photo")
+                .font(.caption)
+                .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity)
-                .frame(height: 150)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            @unknown default:
-                EmptyView()
+                .padding(.vertical, 18)
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        } else {
+            AsyncImage(url: url, transaction: Transaction(animation: .easeInOut(duration: 0.2))) { phase in
+                switch phase {
+                case .success(let image):
+                    image
+                        .resizable()
+                        .scaledToFit()
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                case .failure:
+                    Label("图片加载失败", systemImage: "photo")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 18)
+                        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                case .empty:
+                    ZStack {
+                        Color.primary.opacity(0.04)
+                        ProgressView()
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 150)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                @unknown default:
+                    EmptyView()
+                }
             }
         }
     }
@@ -102,9 +113,10 @@ struct ReaderBlocksView: View {
     let theme: ReaderTheme
     let colorScheme: ColorScheme
     let accent: Color
+    var variant: ChineseVariant = .original
 
     var body: some View {
-        let context = ReaderStyleContext(preferences: preferences, theme: theme, colorScheme: colorScheme, accent: accent)
+        let context = ReaderStyleContext(preferences: preferences, theme: theme, colorScheme: colorScheme, accent: accent, variant: variant)
         VStack(alignment: .leading, spacing: preferences.paragraphSpacing) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 switch block.kind {

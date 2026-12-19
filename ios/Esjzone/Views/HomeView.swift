@@ -112,7 +112,8 @@ struct HomeView: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 24) {
-                    if let data = model.data {
+                    if let rawData = model.data {
+                        let data = store.filteredHomeData(rawData)
                         if !data.weeklyPopular.isEmpty {
                             WeeklyPopularCarousel(items: data.weeklyPopular)
                         }
@@ -192,6 +193,7 @@ struct HomeView: View {
             }
             .task {
                 await model.load(store: store)
+                await store.syncTagIndexes(force: false)
             }
         }
     }
@@ -266,19 +268,19 @@ struct WeeklyPopularCarousel: View {
                     }
                     Spacer(minLength: 0)
                 }
-                Text(item.name)
+                Text(store.convert(item.name))
                     .font(.headline)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                     .foregroundStyle(.primary)
                 if let author = item.author, !author.isEmpty {
-                    Label(author, systemImage: "person")
+                    Label(store.convert(author), systemImage: "person")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
                 if !item.descriptionPreview.isEmpty {
-                    Text(item.descriptionPreview)
+                    Text(store.convert(item.descriptionPreview))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
@@ -370,14 +372,16 @@ struct NovelShelfSection: View {
     let title: String
     let cards: [NovelCard]
     var seeAll: AppRoute? = nil
+    @Environment(AppStore.self) private var store
 
     var body: some View {
+        let visible = store.visibleCards(cards)
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader(title) {
                 if let seeAll = seeAll {
                     NavigationLink(value: seeAll) {
                         HStack(spacing: 2) {
-                            Text("查看全部")
+                            Text(store.convert("查看全部"))
                             Image(systemName: "chevron.right").font(.caption2)
                         }
                         .font(.subheadline.weight(.medium))
@@ -388,7 +392,7 @@ struct NovelShelfSection: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 14) {
-                    ForEach(cards) { card in
+                    ForEach(visible) { card in
                         NavigationLink(value: AppRoute.novel(url: card.url, name: card.name)) {
                             NovelGridCard(card: card, width: 112)
                         }

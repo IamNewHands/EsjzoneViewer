@@ -112,6 +112,34 @@ enum EsjzoneURL {
         return baseForDomain(domain) + path
     }
 
+    /// Tag index page used for local tag filtering: `/tags-01/{tag}/` and `/tags-01/{tag}/{page}.html`
+    static func tagIndexURL(tag: String, page: Int = 1, domain: String = defaultDomain) -> String {
+        var path = "/tags-01/\(encodePathSegment(tag))/"
+        if page > 1 { path += "\(page).html" }
+        return baseForDomain(domain) + path
+    }
+
+    /// Returns `(board, thread)` from `/forum/{board}/{thread}.html`
+    static func forumIds(from rawURL: String) -> (board: String, thread: String)? {
+        let path = URLComponents(string: rawURL)?.path ?? rawURL
+        guard let regex = try? NSRegularExpression(pattern: "/forum/(\\d+)/(\\d+)\\.html") else { return nil }
+        let ns = path as NSString
+        guard let match = regex.firstMatch(in: path, range: NSRange(location: 0, length: ns.length)),
+              match.numberOfRanges > 2 else { return nil }
+        return (ns.substring(with: match.range(at: 1)), ns.substring(with: match.range(at: 2)))
+    }
+
+    static func uid(fromProfileURL rawURL: String?) -> String? {
+        guard let raw = rawURL, !raw.isEmpty else { return nil }
+        if let regex = try? NSRegularExpression(pattern: "uid=(\\d+)") {
+            let ns = raw as NSString
+            if let match = regex.firstMatch(in: raw, range: NSRange(location: 0, length: ns.length)), match.numberOfRanges > 1 {
+                return ns.substring(with: match.range(at: 1))
+            }
+        }
+        return nil
+    }
+
     static func listURL(category: Int, sort: Int, page: Int? = nil, domain: String = defaultDomain) -> String {
         let route = String(format: "list-%d%02d", category, sort)
         var path = "/\(route)/"

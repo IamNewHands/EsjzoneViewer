@@ -18,8 +18,13 @@ struct HistoryView: View {
     private var localItems: [LocalReadingRecord] {
         store.localHistory.filter { record in
             if let adult = record.isAdult, adult, !store.showAdult { return false }
+            if store.isNovelHidden(url: record.novelUrl) { return false }
             return true
         }
+    }
+
+    private var visibleCloudItems: [CloudHistory] {
+        cloudItems.filter { !store.isNovelHidden(url: $0.novelUrl) }
     }
 
     var body: some View {
@@ -41,7 +46,7 @@ struct HistoryView: View {
                 }
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
-            .navigationTitle("阅读历史")
+            .navigationTitle(store.convert("阅读历史"))
             .toolbar {
                 if mode == .local && !localItems.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -113,19 +118,19 @@ struct HistoryView: View {
             ErrorRetryView(message: error) {
                 Task { await loadCloud(force: true) }
             }
-        } else if cloudItems.isEmpty {
+        } else if visibleCloudItems.isEmpty {
             ScrollView {
                 EmptyStateView(icon: "icloud", title: "云端历史为空", message: "在 ESJ 网页或其他设备上的阅读记录会显示在这里")
             }
         } else {
             List {
-                ForEach(cloudItems) { item in
+                ForEach(visibleCloudItems) { item in
                     NavigationLink(value: AppRoute.reader(route(for: item))) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(item.novelTitle)
+                            Text(store.convert(item.novelTitle))
                                 .font(.subheadline.weight(.semibold))
                                 .lineLimit(1)
-                            Text(item.chapterTitle)
+                            Text(store.convert(item.chapterTitle))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
@@ -200,20 +205,21 @@ struct HistoryView: View {
 
 struct LocalHistoryRow: View {
     let record: LocalReadingRecord
+    @Environment(AppStore.self) private var store
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             CoverImage(url: record.coverUrl, width: 52, height: 72, cornerRadius: 8)
             VStack(alignment: .leading, spacing: 4) {
-                Text(record.novelName)
+                Text(store.convert(record.novelName))
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
-                Text(record.chapterName)
+                Text(store.convert(record.chapterName))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 if let excerpt = record.excerpt, !excerpt.isEmpty {
-                    Text(excerpt)
+                    Text(store.convert(excerpt))
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)

@@ -6,10 +6,12 @@ struct SettingsView: View {
     @State private var confirmClearCache = false
     @State private var confirmLogout = false
     @State private var showReaderSettings = false
+    @State private var checkingUpdate = false
+    @State private var updateInfo: UpdateInfo?
 
     var body: some View {
         Form {
-            Section("站点") {
+            Section(header: Text(store.convert("站点"))) {
                 Picker("当前站点", selection: Binding(
                     get: { store.currentDomain },
                     set: { store.switchDomain($0) }
@@ -42,7 +44,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Section("账号") {
+            Section(header: Text(store.convert("账号"))) {
                 if store.isLoggedIn {
                     LabeledContent("当前邮箱", value: store.email ?? "-")
                     Button(role: .destructive) {
@@ -57,7 +59,7 @@ struct SettingsView: View {
                 }
             }
 
-            Section("外观") {
+            Section(header: Text(store.convert("外观"))) {
                 Picker("主题模式", selection: Binding(
                     get: { store.themeMode },
                     set: { store.setThemeMode($0) }
@@ -86,9 +88,33 @@ struct SettingsView: View {
                     get: { store.hideHomeRecommendations },
                     set: { store.setHideHomeRecommendations($0) }
                 ))
+                Toggle("低流量模式（不加载图片）", isOn: Binding(
+                    get: { store.lowDataMode },
+                    set: { store.setLowDataMode($0) }
+                ))
+                Picker("简繁转换", selection: Binding(
+                    get: { store.chineseVariant },
+                    set: { store.setChineseVariant($0) }
+                )) {
+                    ForEach(ChineseVariant.allCases) { variant in
+                        Text(variant.label).tag(variant)
+                    }
+                }
             }
 
-            Section("阅读") {
+            Section(header: Text(store.convert("内容过滤"))) {
+                NavigationLink(value: AppRoute.tagFilter) {
+                    HStack {
+                        Label("标签过滤", systemImage: "line.3.horizontal.decrease.circle")
+                        Spacer()
+                        Text(store.convert(store.tagFilterEnabled ? "\(store.filteredTags.count) 个标签" : "已关闭"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            Section(header: Text(store.convert("阅读"))) {
                 Button {
                     showReaderSettings = true
                 } label: {
@@ -102,7 +128,7 @@ struct SettingsView: View {
                 }
             }
 
-            Section("数据") {
+            Section(header: Text(store.convert("数据"))) {
                 Button {
                     cacheSize = store.cacheSizeBytes()
                     confirmClearCache = true
@@ -118,10 +144,32 @@ struct SettingsView: View {
                     Label("离线下载", systemImage: "arrow.down.circle")
                 }
             }
+
+            Section(header: Text(store.convert("关于"))) {
+                Button {
+                    checkUpdate()
+                } label: {
+                    HStack {
+                        Label("检查更新", systemImage: "arrow.triangle.2.circlepath")
+                        Spacer()
+                        if checkingUpdate {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("当前 \(UpdateChecker.currentVersion)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .disabled(checkingUpdate)
+                .sheet(item: $updateInfo) { info in
+                    UpdateInfoSheet(info: info)
+                }
+            }
         }
         .scrollContentBackground(.hidden)
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
-        .navigationTitle("设置")
+        .navigationTitle(store.convert("设置"))
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             cacheSize = store.cacheSizeBytes()
@@ -145,4 +193,84 @@ struct SettingsView: View {
         }
     }
 
+    private func checkUpdate() {
+        guard !checkingUpdate else { return }
+        checkingUpdate = true
+        Task {
+            do {
+                let info = try await UpdateChecker.check()
+                checkingUpdate = false
+                if info.hasUpdate {
+                    updateInfo = info
+                } else {
+                    store.showToast("已是最新版本 \(info.currentVersion)")
+                }
+            } catch {
+                checkingUpdate = false
+                store.showToast("检查更新失败：\((error as? EsjError)?.localizedDescription ?? error.localizedDescription)")
+            }
+        }
+    }
+}
+
+struct UpdateInfoSheet: View {
+    let info: UpdateInfo
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(.green)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("发现新版本 \(info.latestVersion)")
+                                .font(.headline)
+                            Text("当前版本 \(info.currentVersion)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if !info.releaseName.isEmpty {
+                        Text(info.releaseName)
+                            .font(.subheadline.weight(.medium))
+                    }
+                    if !info.releaseNotes.isEmpty {
+                        Text(info.releaseNotes)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text("暂无更新说明")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Button {
+                        if let url = URL(string: info.releaseURL) {
+                            openURL(url)
+                        }
+                    } label: {
+                        Label("前往发布页下载", systemImage: "safari")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 46)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .tint(.green)
+                }
+                .padding(18)
+            }
+            .navigationTitle("版本更新")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
 }

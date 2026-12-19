@@ -8,10 +8,6 @@ struct ProfileView: View {
     @State private var showLogoutConfirm = false
     @State private var path = NavigationPath()
 
-    private var profileEditURL: String {
-        "https://\(store.currentDomain)/my/profile"
-    }
-
     private var appVersionText: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
@@ -49,7 +45,7 @@ struct ProfileView: View {
                 .padding(.bottom, 32)
             }
             .background(ProfileBackground())
-            .navigationTitle("我的")
+            .navigationTitle(store.convert("我的"))
             .navigationBarTitleDisplayMode(.large)
             .navigationDestination(for: AppRoute.self) { route in
                 RouteDestinationView(route: route)
@@ -80,12 +76,12 @@ struct ProfileView: View {
             HStack(spacing: 14) {
                 avatar
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(displayName)
+                    Text(store.convert(displayName))
                         .font(.title3.weight(.bold))
                     if store.isLoggedIn {
                         HStack(spacing: 6) {
                             if let level = profile?.level, !level.isEmpty {
-                                TagPill(text: level, color: store.palette.accent)
+                                TagPill(text: store.convert(level), color: store.palette.accent)
                             }
                             Text(store.email ?? store.currentDomain)
                                 .font(.caption)
@@ -208,13 +204,34 @@ struct ProfileView: View {
             .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .padding(.horizontal, 16)
 
-            VStack(spacing: 0) {
-                if store.isLoggedIn {
+            if store.isLoggedIn {
+                VStack(spacing: 0) {
                     menuRow(
                         icon: "person.text.rectangle.fill",
                         title: "个人信息",
-                        subtitle: "修改昵称、密码、私讯与黑名单",
-                        route: .profileEdit(url: profileEditURL)
+                        subtitle: "修改昵称、密码、简介与黑名单",
+                        route: .profileEditor
+                    )
+                    Divider().padding(.leading, 52)
+                    menuRow(
+                        icon: "doc.text.fill",
+                        title: "我的贴文",
+                        subtitle: "查看发表过的贴文",
+                        route: .accountList(kind: .posts)
+                    )
+                    Divider().padding(.leading, 52)
+                    menuRow(
+                        icon: "arrowshape.turn.up.left.fill",
+                        title: "我的回覆",
+                        subtitle: "查看回复过的内容",
+                        route: .accountList(kind: .replies)
+                    )
+                    Divider().padding(.leading, 52)
+                    menuRow(
+                        icon: "message.fill",
+                        title: "私信",
+                        subtitle: "查看与发送站内私信",
+                        route: .accountList(kind: .messages)
                     )
                     Divider().padding(.leading, 52)
                     menuRow(
@@ -223,8 +240,37 @@ struct ProfileView: View {
                         subtitle: "站内通知与回复",
                         route: .systemMessages
                     )
-                    Divider().padding(.leading, 52)
                 }
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .padding(.horizontal, 16)
+
+                VStack(spacing: 0) {
+                    menuRow(
+                        icon: "list.bullet.rectangle.fill",
+                        title: "经验记录",
+                        subtitle: "签到与经验变动记录",
+                        route: .accountList(kind: .records)
+                    )
+                    Divider().padding(.leading, 52)
+                    menuRow(
+                        icon: "text.badge.xmark",
+                        title: "错漏字回报",
+                        subtitle: "查看提交的错漏字回报",
+                        route: .accountList(kind: .fixed)
+                    )
+                    Divider().padding(.leading, 52)
+                    menuRow(
+                        icon: "questionmark.bubble.fill",
+                        title: "问题与建议",
+                        subtitle: "查看反馈与处理进度",
+                        route: .accountList(kind: .tickets)
+                    )
+                }
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .padding(.horizontal, 16)
+            }
+
+            VStack(spacing: 0) {
                 menuRow(
                     icon: "gearshape.fill",
                     title: "设置",
@@ -256,10 +302,10 @@ struct ProfileView: View {
                         .foregroundStyle(store.palette.accent)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
+                    Text(store.convert(title))
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(Color.primary)
-                    Text(subtitle)
+                    Text(store.convert(subtitle))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }

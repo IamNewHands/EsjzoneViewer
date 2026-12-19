@@ -19,6 +19,12 @@ final class AppStore {
     var palette: Palette
     var showAdult: Bool
     var hideHomeRecommendations: Bool
+    var lowDataMode: Bool
+    var chineseVariant: ChineseVariant
+    var filteredTags: [String]
+    var tagFilterEnabled: Bool
+    var tagIndexes: [String: TagIndex]
+    var tagSyncing: Bool = false
     var reader: ReaderPreferences
 
     // MARK: - Local data
@@ -35,6 +41,7 @@ final class AppStore {
     var toast: String?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private var coverFillTask: Task<Void, Never>?
+    @ObservationIgnored private var tagSyncPending = false
 
     // MARK: - Init
 
@@ -52,6 +59,19 @@ final class AppStore {
         palette = Palette(rawValue: defaults.string(forKey: "esj.palette") ?? "") ?? .crimson
         showAdult = defaults.object(forKey: "esj.showAdult") as? Bool ?? true
         hideHomeRecommendations = defaults.object(forKey: "esj.hideHomeRecommendations") as? Bool ?? true
+        lowDataMode = defaults.object(forKey: "esj.lowData") as? Bool ?? false
+        chineseVariant = ChineseVariant(rawValue: defaults.string(forKey: "esj.chineseVariant") ?? "") ?? .simplified
+        let storedTags = defaults.stringArray(forKey: "esj.filteredTags") ?? ["TS"]
+        var uniqueTags: [String] = []
+        var seenTagKeys = Set<String>()
+        for tag in storedTags {
+            let trimmed = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seenTagKeys.insert(trimmed.lowercased()).inserted else { continue }
+            uniqueTags.append(trimmed)
+        }
+        filteredTags = uniqueTags
+        tagFilterEnabled = defaults.object(forKey: "esj.tagFilterEnabled") as? Bool ?? true
+        tagIndexes = LocalStore.load([String: TagIndex].self, from: "tag_indexes.json") ?? [:]
         if let data = defaults.data(forKey: "esj.reader"), let decoded = try? JSONDecoder().decode(ReaderPreferences.self, from: data) {
             reader = decoded
         } else {
@@ -144,6 +164,179 @@ final class AppStore {
     func setHideHomeRecommendations(_ value: Bool) {
         hideHomeRecommendations = value
         UserDefaults.standard.set(value, forKey: "esj.hideHomeRecommendations")
+    }
+
+    func setLowDataMode(_ value: Bool) {
+        lowDataMode = value
+        UserDefaults.standard.set(value, forKey: "esj.lowData")
+    }
+
+    func setChineseVariant(_ value: ChineseVariant) {
+        chineseVariant = value
+        UserDefaults.standard.set(value.rawValue, forKey: "esj.chineseVariant")
+    }
+
+    func convert(_ text: String) -> String {
+        ChineseConverter.convert(text, variant: chineseVariant)
+    }
+
+    // MARK: - Tag filter
+
+    private func tagKey(_ tag: String) -> String {
+        tag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private func saveTagIndexes() {
+        LocalStore.save(tagIndexes, to: "tag_indexes.json")
+    }
+
+    private func saveFilteredTags() {
+        UserDefaults.standard.set(filteredTags, forKey: "esj.filteredTags")
+    }
+
+    func setTagFilterEnabled(_ value: Bool) {
+        tagFilterEnabled = value
+        UserDefaults.standard.set(value, forKey: "esj.tagFilterEnabled")
+        if value {
+            Task { await syncTagIndexes(force: false) }
+        }
+    }
+
+    func addFilteredTag(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let key = tagKey(trimmed)
+        guard !filteredTags.contains(where: { tagKey($0) == key }) else { return }
+        filteredTags.append(trimmed)
+        saveFilteredTags()
+        Task { await syncTagIndexes(force: false) }
+    }
+
+    func removeFilteredTag(_ tag: String) {
+        let key = tagKey(tag)
+        filteredTags.removeAll { tagKey($0) == key }
+        tagIndexes.removeValue(forKey: key)
+        saveFilteredTags()
+        saveTagIndexes()
+    }
+
+    func tagIndex(for tag: String) -> TagIndex? {
+        tagIndexes[tagKey(tag)]
+    }
+
+    func isNovelHidden(url: String) -> Bool {
+        guard tagFilterEnabled, !filteredTags.isEmpty else { return false }
+        guard let id = EsjzoneURL.novelId(from: url), !id.isEmpty else { return false }
+        for tag in filteredTags {
+            if let index = tagIndexes[tagKey(tag)], index.novelIds.contains(id) { return true }
+        }
+        return false
+    }
+
+    func isNovelHidden(detail: NovelDetail) -> Bool {
+        guard tagFilterEnabled, !filteredTags.isEmpty else { return false }
+        let lowered = Set(detail.tags.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        if filteredTags.contains(where: { lowered.contains(tagKey($0)) }) { return true }
+        return isNovelHidden(url: detail.url)
+    }
+
+    func visibleCards(_ cards: [NovelCard]) -> [NovelCard] {
+        guard tagFilterEnabled, !filteredTags.isEmpty else { return cards }
+        return cards.filter { !isNovelHidden(url: $0.url) }
+    }
+
+    func filteredHomeData(_ data: HomeData) -> HomeData {
+        guard tagFilterEnabled, !filteredTags.isEmpty else { return data }
+        var copy = data
+        copy.recentlyUpdateTranslated = visibleCards(data.recentlyUpdateTranslated)
+        copy.recentlyUpdateOriginal = visibleCards(data.recentlyUpdateOriginal)
+        copy.recentlyUpdateTranslatedR18 = visibleCards(data.recentlyUpdateTranslatedR18)
+        copy.recentlyUpdateOriginalR18 = visibleCards(data.recentlyUpdateOriginalR18)
+        copy.recommendation = visibleCards(data.recommendation)
+        copy.weeklyUpdates = data.weeklyUpdates.map { day in
+            var copyDay = day
+            copyDay.novels = visibleCards(day.novels)
+            return copyDay
+        }.filter { !$0.novels.isEmpty }
+        copy.weeklyPopular = data.weeklyPopular.filter { !isNovelHidden(url: $0.url) }
+        return copy
+    }
+
+    func recordNovelTags(novelURL: String, tags: [String]) {
+        guard tagFilterEnabled, !filteredTags.isEmpty else { return }
+        guard let id = EsjzoneURL.novelId(from: novelURL), !id.isEmpty, !tags.isEmpty else { return }
+        let lowered = Set(tags.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        var changed = false
+        for tag in filteredTags {
+            let key = tagKey(tag)
+            var index = tagIndexes[key] ?? TagIndex(tag: tag)
+            if lowered.contains(key) {
+                if !index.novelIds.contains(id) {
+                    index.novelIds.append(id)
+                    tagIndexes[key] = index
+                    changed = true
+                }
+            } else if index.novelIds.contains(id) {
+                index.novelIds.removeAll { $0 == id }
+                tagIndexes[key] = index
+                changed = true
+            }
+        }
+        if changed { saveTagIndexes() }
+    }
+
+    func syncTagIndexes(force: Bool = false) async {
+        if tagSyncing {
+            tagSyncPending = true
+            return
+        }
+        guard tagFilterEnabled, !filteredTags.isEmpty else { return }
+        tagSyncing = true
+        repeat {
+            tagSyncPending = false
+            await performTagSync(force: force)
+        } while tagSyncPending && !Task.isCancelled
+        tagSyncing = false
+    }
+
+    private func performTagSync(force: Bool) async {
+        guard tagFilterEnabled, !filteredTags.isEmpty else { return }
+        let auth = self.auth
+        let tags = filteredTags
+        let ttl: TimeInterval = 12 * 60 * 60
+        let maxPages = 60
+        for tag in tags {
+            if Task.isCancelled { break }
+            let key = tagKey(tag)
+            let existing = tagIndexes[key]
+            let isFresh = !force && existing != nil &&
+                (existing?.lastSync.map { Date().timeIntervalSince($0) < ttl } ?? false) &&
+                !(existing?.novelIds.isEmpty ?? true)
+            if isFresh { continue }
+            var ids = Set(existing?.novelIds ?? [])
+            var totalPages = 1
+            do {
+                let first = try await EsjzoneClient.shared.fetchTagPage(auth: auth, tag: tag, page: 1, forceRefresh: force)
+                ids.formUnion(first.ids)
+                totalPages = min(max(first.totalPages, 1), maxPages)
+            } catch {
+                continue
+            }
+            if totalPages > 1 {
+                for page in 2...totalPages {
+                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    guard !Task.isCancelled else { break }
+                    do {
+                        let result = try await EsjzoneClient.shared.fetchTagPage(auth: auth, tag: tag, page: page)
+                        ids.formUnion(result.ids)
+                    } catch {
+                        break
+                    }
+                }
+            }
+            tagIndexes[key] = TagIndex(tag: tag, novelIds: Array(ids), lastSync: Date())
+            saveTagIndexes()
+        }
     }
 
     func updateReader(_ mutate: (inout ReaderPreferences) -> Void) {
@@ -272,6 +465,7 @@ final class AppStore {
     }
 
     func fillMissingCovers(limit: Int = 24) {
+        guard !lowDataMode else { return }
         guard coverFillTask == nil else { return }
         var seen = Set<String>()
         var targets: [(url: String, name: String)] = []

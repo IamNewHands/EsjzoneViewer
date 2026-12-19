@@ -29,7 +29,7 @@ struct BookshelfView: View {
     }
 
     private var items: [BookshelfEntry] {
-        var result = store.bookshelf
+        var result = store.bookshelf.filter { !store.isNovelHidden(url: $0.url) }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             result = result.filter {
@@ -97,7 +97,7 @@ struct BookshelfView: View {
                 content
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
-            .navigationTitle("书架")
+            .navigationTitle(store.convert("书架"))
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索书架")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -225,19 +225,19 @@ struct BookshelfGridCard: View {
                         .padding(6)
                 }
             }
-            Text(entry.title)
+            Text(store.convert(entry.title))
                 .font(.footnote.weight(.medium))
                 .lineLimit(2)
                 .foregroundStyle(.primary)
                 .frame(width: 108, alignment: .leading)
             if let latest = entry.latestTitle, !latest.isEmpty {
-                Text(latest)
+                Text(store.convert(latest))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .frame(width: 108, alignment: .leading)
             } else if let author = entry.author, !author.isEmpty {
-                Text(author)
+                Text(store.convert(author))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -257,7 +257,7 @@ struct BookshelfListRow: View {
             CoverImage(url: entry.coverUrl, width: 56, height: 80, cornerRadius: 9)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(entry.title)
+                    Text(store.convert(entry.title))
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                     if entry.pendingSync {
@@ -267,13 +267,13 @@ struct BookshelfListRow: View {
                     }
                 }
                 if let author = entry.author, !author.isEmpty {
-                    Text(author)
+                    Text(store.convert(author))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
                 if let latest = entry.latestTitle, !latest.isEmpty {
-                    Label(latest, systemImage: "clock")
+                    Label(store.convert(latest), systemImage: "clock")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)

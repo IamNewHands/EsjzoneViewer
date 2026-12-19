@@ -30,6 +30,9 @@ final class ReaderModel {
     var showTOC = false
     var showSettings = false
     var showBookmarks = false
+    var likes: Int = 0
+    var isLiked = false
+    var likeBusy = false
 
     @ObservationIgnored private var loadToken = UUID()
     @ObservationIgnored private var sessionStart: Date?
@@ -129,6 +132,8 @@ final class ReaderModel {
         error = nil
         passwordRequired = false
         webVerifyURL = nil
+        likes = result.likes ?? 0
+        isLiked = result.isLiked ?? false
         if let index = chapters.firstIndex(where: { sameChapter($0.url, result.url) || sameChapter($0.url, chapter.url) }) {
             chapterIndex = index
             chapter = chapters[index]
@@ -330,6 +335,28 @@ final class ReaderModel {
             blockIndex: blockIndex
         )
     }
+
+    func like(store: AppStore) async {
+        guard store.isLoggedIn else {
+            store.showToast("请先登录后点赞")
+            return
+        }
+        guard !likeBusy else { return }
+        if isLiked {
+            store.showToast("已点赞过本章")
+            return
+        }
+        likeBusy = true
+        defer { likeBusy = false }
+        do {
+            let count = try await EsjzoneClient.shared.likeChapter(auth: store.auth, chapterURL: content?.url ?? chapter.url)
+            likes = count
+            isLiked = true
+            store.showToast("已点赞")
+        } catch {
+            store.showToast((error as? EsjError)?.localizedDescription ?? error.localizedDescription)
+        }
+    }
 }
 
 private struct ReaderScrollMetrics: Equatable {
@@ -498,10 +525,10 @@ struct ReaderView: View {
                     LazyVStack(alignment: .leading, spacing: prefs.paragraphSpacing) {
                         if prefs.showChapterName {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text(model.chapter.name)
+                                Text(store.convert(model.chapter.name))
                                     .font(prefs.font.font(size: prefs.fontSize + 7, weight: .bold))
                                     .foregroundStyle(foreground)
-                                Text(model.novelName)
+                                Text(store.convert(model.novelName))
                                     .font(.footnote)
                                     .foregroundStyle(secondary)
                             }
@@ -574,7 +601,18 @@ struct ReaderView: View {
                         .onEnded { value in
                             handleTap(at: value.location, in: geo.size)
                         },
-                    including: model.showControls ? .none : .all
+                    including: (!prefs.toolbarTapProtection && !model.showControls) ? .all : .none
+                )
+                .simultaneousGesture(
+                    ExclusiveGesture(
+                        SpatialTapGesture(count: 2).onEnded { value in
+                            handleTap(at: value.location, in: geo.size)
+                        },
+                        SpatialTapGesture(count: 1).onEnded { _ in
+                            model.showControls.toggle()
+                        }
+                    ),
+                    including: prefs.toolbarTapProtection ? .all : .none
                 )
             }
         }
@@ -635,7 +673,8 @@ struct ReaderView: View {
                 preferences: prefs,
                 theme: theme,
                 colorScheme: colorScheme,
-                accent: store.palette.accent
+                accent: store.palette.accent,
+                variant: store.chineseVariant
             )
             ReaderTextRenderer.makeText(block: block, context: context)
                 .lineSpacing(prefs.lineSpacing)
@@ -828,6 +867,7 @@ struct ReaderView: View {
             if model.content != nil {
                 Color.clear
                     .contentShape(Rectangle())
+                    .allowsHitTesting(!prefs.toolbarTapProtection)
                     .onTapGesture { model.showControls = false }
             } else {
                 Spacer()
@@ -843,11 +883,11 @@ struct ReaderView: View {
             }
             Spacer()
             VStack(spacing: 1) {
-                Text(model.novelName)
+                Text(store.convert(model.novelName))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                Text(model.chapter.name)
+                Text(store.convert(model.chapter.name))
                     .font(.footnote.weight(.semibold))
                     .lineLimit(1)
             }
@@ -866,7 +906,7 @@ struct ReaderView: View {
 
     private var bottomBar: some View {
         VStack(spacing: 12) {
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 GlassCircleButton(systemName: "backward.end.fill", isEnabled: model.previousChapter != nil) {
                     model.openPrevious(store: store)
                 }
@@ -874,6 +914,25 @@ struct ReaderView: View {
                     model.openNext(store: store)
                 }
                 Spacer()
+                Button {
+                    Task { await model.like(store: store) }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: model.isLiked ? "hand.thumbsup.fill" : "hand.thumbsup")
+                            .font(.system(size: 15, weight: .semibold))
+                        if model.likes > 0 {
+                            Text("\(model.likes)")
+                                .font(.caption2.monospacedDigit())
+                        }
+                    }
+                    .frame(height: 44)
+                    .padding(.horizontal, 12)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(model.likeBusy)
+                .glassEffect(.regular.interactive(), in: Capsule())
+                .accessibilityLabel("点赞本章")
                 GlassCircleButton(systemName: isCurrentBookmarked ? "bookmark.fill" : "bookmark") {
                     let added = model.toggleBookmark(store: store)
                     store.showToast(added ? "已添加书签" : "已移除书签")
@@ -891,7 +950,7 @@ struct ReaderView: View {
                     model.showSettings = true
                 }
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 12)
 
             HStack(spacing: 10) {
                 Text("\(Int(model.progress * 100))%")

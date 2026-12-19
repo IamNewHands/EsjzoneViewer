@@ -52,7 +52,7 @@ struct SearchView: View {
             .padding(.bottom, 24)
         }
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
-        .navigationTitle("搜索")
+        .navigationTitle(store.convert("搜索"))
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $keyword, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索小说名、作者或标签")
         .onSubmit(of: .search) {
@@ -210,25 +210,26 @@ struct SearchView: View {
 
     @ViewBuilder
     private var resultsSection: some View {
-        if model.items.isEmpty && model.isLoading {
+        let items = store.visibleCards(model.items)
+        if items.isEmpty && model.isLoading {
             LoadingStateView(text: "正在搜索…")
-        } else if let error = model.error, model.items.isEmpty {
+        } else if let error = model.error, items.isEmpty {
             ErrorRetryView(message: error) {
                 Task { await model.load(store: store, force: true) }
             }
-        } else if model.items.isEmpty && model.loaded {
+        } else if items.isEmpty && model.loaded {
             EmptyStateView(icon: "magnifyingglass", title: "没有找到相关小说", message: "试试更换关键词或调整分类、排序")
         } else {
             LazyVStack(spacing: 14) {
                 if layout == .grid {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), spacing: 14)], spacing: 18) {
-                        ForEach(model.items) { card in
+                        ForEach(items) { card in
                             NavigationLink(value: AppRoute.novel(url: card.url, name: card.name)) {
                                 NovelGridCard(card: card, width: 108)
                             }
                             .buttonStyle(.plain)
                             .onAppear {
-                                if card.id == model.items.last?.id {
+                                if card.id == items.last?.id {
                                     Task { await model.loadMore(store: store) }
                                 }
                             }
@@ -237,17 +238,17 @@ struct SearchView: View {
                     .padding(.horizontal, 16)
                 } else {
                     LazyVStack(spacing: 0) {
-                        ForEach(model.items) { card in
+                        ForEach(items) { card in
                             NavigationLink(value: AppRoute.novel(url: card.url, name: card.name)) {
                                 NovelListRow(card: card)
                             }
                             .buttonStyle(.plain)
                             .onAppear {
-                                if card.id == model.items.last?.id {
+                                if card.id == items.last?.id {
                                     Task { await model.loadMore(store: store) }
                                 }
                             }
-                            if card.id != model.items.last?.id {
+                            if card.id != items.last?.id {
                                 Divider().padding(.leading, 76)
                             }
                         }
@@ -263,8 +264,8 @@ struct SearchView: View {
                     }
                     .buttonStyle(.glass)
                     .padding(.vertical, 6)
-                } else if !model.items.isEmpty {
-                    Text("已经到底了")
+                } else if !items.isEmpty {
+                    Text(store.convert("已经到底了"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 12)
