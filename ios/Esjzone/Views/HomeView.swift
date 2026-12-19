@@ -42,7 +42,11 @@ final class HomeModel {
             saveSnapshot(merged)
             let covers = merged.weeklyPopular.filter { !$0.coverUrl.isEmpty }.count
             Diagnostics.log("Home", "loaded popular=\(merged.weeklyPopular.count) covers=\(covers)")
-            await enrichCarousel(store: store)
+            isLoading = false
+            Task { [weak self] in
+                await self?.enrichCarousel(store: store, indices: [0, 1])
+            }
+            return
         } catch {
             Diagnostics.log("Home", "load failed: \((error as? EsjError)?.localizedDescription ?? error.localizedDescription)")
             if data == nil {
@@ -80,12 +84,17 @@ final class HomeModel {
         return copy
     }
 
-    private func enrichCarousel(store: AppStore) async {
+    func enrichCarousel(store: AppStore, indices: [Int]) async {
         guard let current = data else { return }
-        let targets = Array(current.weeklyPopular.prefix(5).filter {
-            ($0.coverUrl.isEmpty || $0.descriptionPreview.isEmpty || !$0.enriched) && !enrichedURLs.contains($0.url)
-        })
-        if targets.isEmpty { return }
+        var targets: [WeeklyPopular] = []
+        for index in indices {
+            guard index >= 0, index < current.weeklyPopular.count else { continue }
+            let item = current.weeklyPopular[index]
+            guard item.coverUrl.isEmpty || item.descriptionPreview.isEmpty || !item.enriched else { continue }
+            guard !enrichedURLs.contains(item.url) else { continue }
+            targets.append(item)
+        }
+        guard !targets.isEmpty else { return }
         let auth = store.auth
         for item in targets {
             guard !Task.isCancelled else { return }
@@ -117,7 +126,11 @@ struct HomeView: View {
                     if let rawData = model.data {
                         let data = store.filteredHomeData(rawData)
                         if !data.weeklyPopular.isEmpty {
-                            WeeklyPopularCarousel(items: data.weeklyPopular)
+                            WeeklyPopularCarousel(items: data.weeklyPopular, onSelectionChange: { index in
+                                Task {
+                                    await model.enrichCarousel(store: store, indices: [index, index + 1])
+                                }
+                            })
                         }
                         if !data.weeklyUpdates.isEmpty {
                             WeeklyUpdatesSection(days: data.weeklyUpdates)
@@ -219,6 +232,7 @@ struct HomeBackground: View {
 
 struct WeeklyPopularCarousel: View {
     let items: [WeeklyPopular]
+    var onSelectionChange: ((Int) -> Void)? = nil
     @Environment(AppStore.self) private var store
     @State private var selection = 0
 
@@ -246,6 +260,9 @@ struct WeeklyPopularCarousel: View {
                         .animation(.spring(duration: 0.3), value: selection)
                 }
             }
+        }
+        .onChange(of: selection) { _, newValue in
+            onSelectionChange?(newValue)
         }
     }
 

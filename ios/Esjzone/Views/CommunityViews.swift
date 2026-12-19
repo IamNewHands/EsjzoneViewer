@@ -814,6 +814,11 @@ final class ProfileEditModel {
         if result.success {
             updated.oldNick = nickname
             self.data = updated
+            store.profileNeedsRefresh = true
+            if var profile = store.profile {
+                profile.name = nickname
+                store.profile = profile
+            }
         }
         return result
     }

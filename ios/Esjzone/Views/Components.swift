@@ -37,6 +37,7 @@ final class ImagePipeline: @unchecked Sendable {
 
     private let cache = NSCache<NSString, UIImage>()
     private let urlCache = NSCache<NSString, UIImage>()
+    private let avatarCache = NSCache<NSString, UIImage>()
     private let lock = NSLock()
     private var inFlight: [String: Task<UIImage?, Never>] = [:]
     private let session: URLSession
@@ -46,6 +47,8 @@ final class ImagePipeline: @unchecked Sendable {
         cache.totalCostLimit = 160 * 1024 * 1024
         urlCache.countLimit = 240
         urlCache.totalCostLimit = 160 * 1024 * 1024
+        avatarCache.countLimit = 120
+        avatarCache.totalCostLimit = 64 * 1024 * 1024
         let config = URLSessionConfiguration.default
         config.urlCache = URLCache.shared
         config.requestCachePolicy = .returnCacheDataElseLoad
@@ -75,6 +78,24 @@ final class ImagePipeline: @unchecked Sendable {
         let canonical = Self.canonicalURLString(urlString)
         guard !canonical.isEmpty else { return nil }
         return urlCache.object(forKey: canonical as NSString)
+    }
+
+    static func avatarIdentity(_ raw: String) -> String {
+        let canonical = canonicalURLString(raw)
+        guard !canonical.isEmpty, let url = URL(string: canonical), !url.path.isEmpty else { return canonical }
+        return url.path
+    }
+
+    func cachedAvatar(for urlString: String) -> UIImage? {
+        let key = Self.avatarIdentity(urlString)
+        guard !key.isEmpty else { return nil }
+        return avatarCache.object(forKey: key as NSString)
+    }
+
+    func storeAvatar(_ image: UIImage, for urlString: String) {
+        let key = Self.avatarIdentity(urlString)
+        guard !key.isEmpty else { return }
+        avatarCache.setObject(image, forKey: key as NSString, cost: image.decodedByteCost)
     }
 
     func image(url: URL, maxPixel: CGFloat) async -> UIImage? {
@@ -155,6 +176,10 @@ struct CachedAvatarView: View {
         ImagePipeline.canonicalURLString(normalized)
     }
 
+    private var cacheIdentity: String {
+        ImagePipeline.avatarIdentity(canonicalURL)
+    }
+
     private var cacheKey: String? {
         guard !canonicalURL.isEmpty else { return nil }
         return ImagePipeline.cacheKey(url: canonicalURL, maxPixel: size, scale: UIScreen.main.scale)
@@ -176,7 +201,7 @@ struct CachedAvatarView: View {
         .frame(width: size, height: size)
         .clipShape(Circle())
         .overlay(Circle().strokeBorder(accent.opacity(0.35), lineWidth: 2))
-        .task(id: "\(canonicalURL)|\(store.lowDataMode)") {
+        .task(id: "\(cacheIdentity)|\(store.lowDataMode)") {
             if store.lowDataMode {
                 image = nil
                 return
@@ -188,6 +213,7 @@ struct CachedAvatarView: View {
     private var displayImage: UIImage? {
         if store.lowDataMode { return nil }
         if let image { return image }
+        if let cached = ImagePipeline.shared.cachedAvatar(for: canonicalURL) { return cached }
         guard let key = cacheKey else { return nil }
         if let cached = ImagePipeline.shared.cachedImage(for: key) { return cached }
         return ImagePipeline.shared.cachedImage(forURL: canonicalURL)
@@ -198,23 +224,27 @@ struct CachedAvatarView: View {
         let target = canonicalURL
         guard !target.isEmpty, let url = URL(string: target) else { return }
         let key = ImagePipeline.cacheKey(url: target, maxPixel: size, scale: UIScreen.main.scale)
-        if let cached = ImagePipeline.shared.cachedImage(for: key) ?? ImagePipeline.shared.cachedImage(forURL: target) {
+        if let cached = ImagePipeline.shared.cachedAvatar(for: target)
+            ?? ImagePipeline.shared.cachedImage(for: key)
+            ?? ImagePipeline.shared.cachedImage(forURL: target) {
+            ImagePipeline.shared.storeAvatar(cached, for: target)
             image = cached
             loadedURL = target
             Diagnostics.log("Avatar", "cache hit \(url.path)")
             return
         }
         if loadedURL != target {
-            let samePath = !loadedURL.isEmpty && URL(string: loadedURL)?.path == url.path
+            let samePath = ImagePipeline.avatarIdentity(loadedURL) == ImagePipeline.avatarIdentity(target)
             loadedURL = target
             if !samePath {
                 image = nil
             }
-            Diagnostics.log("Avatar", "cache miss \(url.path) samePath=\(samePath)")
+            Diagnostics.log("Avatar", "cache miss \(url.absoluteString) samePath=\(samePath)")
         }
         let loaded = await ImagePipeline.shared.image(url: url, maxPixel: size)
         if Task.isCancelled { return }
         if let loaded {
+            ImagePipeline.shared.storeAvatar(loaded, for: target)
             image = loaded
         } else if image == nil {
             image = nil

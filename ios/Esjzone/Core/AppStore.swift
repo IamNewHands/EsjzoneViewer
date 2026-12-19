@@ -12,6 +12,7 @@ final class AppStore {
     var guestMode: Bool = false
     var isAuthenticated: Bool = false
     var profile: UserProfile?
+    var profileNeedsRefresh: Bool = false
 
     // MARK: - Settings
 

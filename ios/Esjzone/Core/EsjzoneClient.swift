@@ -184,14 +184,16 @@ final class EsjzoneClient: @unchecked Sendable {
 
     private let session: URLSession
     private let userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    private let pageInFlightLock = NSLock()
+    private var pageInFlight: [String: Task<String, Error>] = [:]
 
     private init() {
         let config = URLSessionConfiguration.default
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
         config.httpCookieAcceptPolicy = .never
-        config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 90
+        config.timeoutIntervalForRequest = 45
+        config.timeoutIntervalForResource = 120
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.urlCache = nil
         config.httpMaximumConnectionsPerHost = 6
@@ -341,7 +343,7 @@ final class EsjzoneClient: @unchecked Sendable {
 
     // MARK: - Low-level requests
 
-    private func fetchHTML(url: String, kind: PageKind, timeout: TimeInterval = 30) async throws -> String {
+    private func fetchHTML(url: String, kind: PageKind, timeout: TimeInterval = 45) async throws -> String {
         guard let parsed = URL(string: url) else { throw EsjError.invalidURL }
         var request = URLRequest(url: parsed)
         request.httpMethod = "GET"
@@ -429,19 +431,37 @@ final class EsjzoneClient: @unchecked Sendable {
         return "\(scope)|\(EsjzoneURL.canonicalCacheURL(url))"
     }
 
+    private func fetchPageCoalesced(key: String, url: String, kind: PageKind, timeout: TimeInterval) async throws -> String {
+        let task: Task<String, Error> = pageInFlightLock.withLock {
+            if let existing = pageInFlight[key] { return existing }
+            let created = Task<String, Error> { [weak self] in
+                guard let self = self else { throw EsjError.network("请求已取消") }
+                defer {
+                    self.pageInFlightLock.withLock { self.pageInFlight[key] = nil }
+                }
+                return try await self.fetchHTML(url: url, kind: kind, timeout: timeout)
+            }
+            pageInFlight[key] = created
+            return created
+        }
+        return try await task.value
+    }
+
     func getPage(
         auth: AuthContext,
         url: String,
         maxAge: TimeInterval,
         forceRefresh: Bool = false,
         kind: PageKind = .generic,
-        timeout: TimeInterval = 30
+        timeout: TimeInterval = 45
     ) async throws -> String {
         let resolved = EsjzoneURL.resolve(url, base: EsjzoneURL.baseForSession(auth))
         guard !resolved.isEmpty else { throw EsjError.invalidURL }
         let key = pageCacheKey(auth: auth, url: resolved)
+        let path = URL(string: resolved)?.path ?? resolved
 
         if !forceRefresh, let cached = PageCache.shared.read(key: key, maxAge: maxAge), validateBody(cached, kind: kind, url: resolved) == nil {
+            Diagnostics.log("Cache", "hit \(path)")
             return cached
         }
         var stale: String? = nil
@@ -449,7 +469,7 @@ final class EsjzoneClient: @unchecked Sendable {
             stale = staleBody
         }
         do {
-            let body = try await fetchHTML(url: resolved, kind: kind, timeout: timeout)
+            let body = try await fetchPageCoalesced(key: key, url: resolved, kind: kind, timeout: timeout)
             PageCache.shared.write(key: key, body: body)
             return body
         } catch let error as EsjError {
@@ -628,8 +648,14 @@ final class EsjzoneClient: @unchecked Sendable {
         let base = EsjzoneURL.baseForSession(auth)
         let resolved = EsjzoneURL.resolve(url, base: base)
         guard !resolved.isEmpty else { throw EsjError.invalidURL }
+        let started = Date()
         let html = try await getPage(auth: auth, url: resolved, maxAge: PageCacheTTL.detail, forceRefresh: forceRefresh, kind: .detail)
-        return try HTMLParsers.parseNovelDetail(html, url: resolved, fallbackName: name)
+        let parseStarted = Date()
+        let detail = try HTMLParsers.parseNovelDetail(html, url: resolved, fallbackName: name)
+        let parseMS = Int(Date().timeIntervalSince(parseStarted) * 1000)
+        let totalMS = Int(Date().timeIntervalSince(started) * 1000)
+        Diagnostics.log("Detail", "loaded id=\(detail.novelId) total=\(totalMS)ms parse=\(parseMS)ms html=\(html.count)B")
+        return detail
     }
 
     // MARK: - Chapter

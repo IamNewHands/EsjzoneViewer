@@ -62,10 +62,15 @@ struct ProfileView: View {
             }
             .task(id: store.currentDomain) {
                 profile = store.profile
-                await loadProfile(force: false)
+                if profile == nil || store.profileNeedsRefresh {
+                    let force = store.profileNeedsRefresh
+                    store.profileNeedsRefresh = false
+                    await loadProfile(force: force)
+                }
             }
             .onChange(of: path.count) { oldValue, newValue in
-                if newValue < oldValue {
+                if newValue < oldValue, store.profileNeedsRefresh {
+                    store.profileNeedsRefresh = false
                     Task { await loadProfile(force: true) }
                 }
             }
@@ -347,12 +352,15 @@ struct ProfileView: View {
         let previousAvatar = avatarURL
         do {
             var loaded = try await EsjzoneClient.shared.fetchProfile(auth: store.auth, forceRefresh: force)
+            let previousIdentity = ImagePipeline.avatarIdentity(previousAvatar)
             if loaded.avatarUrl.isEmpty, !previousAvatar.isEmpty {
+                loaded.avatarUrl = previousAvatar
+            } else if !previousIdentity.isEmpty, ImagePipeline.avatarIdentity(loaded.avatarUrl) == previousIdentity {
                 loaded.avatarUrl = previousAvatar
             }
             profile = loaded
             store.profile = loaded
-            Diagnostics.log("Profile", "loaded force=\(force) avatarChanged=\(previousAvatar != loaded.avatarUrl) avatarEmpty=\(loaded.avatarUrl.isEmpty) url=\(URL(string: loaded.avatarUrl)?.path ?? "-")")
+            Diagnostics.log("Profile", "loaded force=\(force) avatarChanged=\(previousAvatar != loaded.avatarUrl) avatarEmpty=\(loaded.avatarUrl.isEmpty) url=\(loaded.avatarUrl)")
         } catch {
             Diagnostics.log("Profile", "load failed force=\(force): \((error as? EsjError)?.localizedDescription ?? error.localizedDescription)")
             if profile == nil {

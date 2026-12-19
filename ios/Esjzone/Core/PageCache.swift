@@ -2,14 +2,14 @@ import Foundation
 import CryptoKit
 
 enum PageCacheTTL {
-    static let home: TimeInterval = 10 * 60
-    static let weeklyUpdate: TimeInterval = 30 * 60
-    static let detail: TimeInterval = 10 * 60
+    static let home: TimeInterval = 15 * 60
+    static let weeklyUpdate: TimeInterval = 15 * 60
+    static let detail: TimeInterval = 6 * 60 * 60
     static let chapter: TimeInterval = 30 * 24 * 60 * 60
-    static let list: TimeInterval = 5 * 60
-    static let search: TimeInterval = 5 * 60
-    static let profile: TimeInterval = 2 * 60
-    static let accountList: TimeInterval = 60
+    static let list: TimeInterval = 30 * 60
+    static let search: TimeInterval = 15 * 60
+    static let profile: TimeInterval = 5 * 60
+    static let accountList: TimeInterval = 5 * 60
     static let weeklyPopular: TimeInterval = 60 * 60
 }
 
