@@ -1,20 +1,7 @@
 name: Android Build
 
 on:
-  push:
-    branches:
-      - master
-      - beta
-      - newui
-    # 只有本次推送的所有改动都属于文档/模板时才跳过构建。
-    paths-ignore:
-      - '*.md'
-      - 'docs/**'
-      - 'NETWORK/**'
-      - 'screenshots/docs/**'
-      - '.github/ISSUE_TEMPLATE/**'
-      - '.github/*.md'
-  pull_request:
+  # 当前仓库只自动构建 iOS 版本；Android 构建保留为手动触发。
   workflow_dispatch:
 
 permissions:

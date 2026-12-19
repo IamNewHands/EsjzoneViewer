@@ -1,9 +1,7 @@
 name: Draft Release
 
 on:
-  push:
-    tags:
-      - 'v*.*.*'
+  # 当前仓库只自动构建 iOS 版本；Android 发布流程保留为手动触发。
   workflow_dispatch:
     inputs:
       tag:
