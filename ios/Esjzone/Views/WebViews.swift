@@ -62,6 +62,61 @@ struct WebVerifyView: UIViewRepresentable {
     }
 }
 
+struct AuthenticatedWebView: UIViewRepresentable {
+    let urlString: String
+
+    func makeUIView(context: Context) -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .default()
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.allowsBackForwardNavigationGestures = true
+        guard let url = URL(string: urlString) else { return webView }
+        let host = url.host ?? ""
+        let cookies = SessionStore.shared.session(for: host)?.cookies ?? [:]
+        if cookies.isEmpty {
+            webView.load(URLRequest(url: url))
+            return webView
+        }
+        let cookieStore = configuration.websiteDataStore.httpCookieStore
+        let group = DispatchGroup()
+        let expires = Date().addingTimeInterval(30 * 24 * 60 * 60)
+        for (name, value) in cookies {
+            var props: [HTTPCookiePropertyKey: Any] = [
+                .domain: host,
+                .path: "/",
+                .name: name,
+                .value: value,
+                .version: "0",
+                .expires: expires
+            ]
+            if url.scheme?.lowercased() == "https" {
+                props[.secure] = "TRUE"
+            }
+            if let cookie = HTTPCookie(properties: props) {
+                group.enter()
+                cookieStore.setCookie(cookie) { group.leave() }
+            }
+        }
+        group.notify(queue: .main) {
+            webView.load(URLRequest(url: url))
+        }
+        return webView
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+}
+
+struct ProfileEditWebView: View {
+    let urlString: String
+
+    var body: some View {
+        AuthenticatedWebView(urlString: urlString)
+            .ignoresSafeArea(edges: .bottom)
+            .navigationTitle("个人信息")
+            .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 struct WebVerifySheet: View {
     let url: URL
     let onFinish: (String) -> Void

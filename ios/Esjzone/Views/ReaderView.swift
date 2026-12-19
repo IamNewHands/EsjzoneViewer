@@ -23,6 +23,8 @@ final class ReaderModel {
     var progress: Double = 0
     var blockIndex: Int = 0
     var pendingScrollBlock: Int? = nil
+    var pendingScrollToEnd = false
+    var pendingScrollAnchorBottom = false
 
     var showControls = true
     var showTOC = false
@@ -135,14 +137,21 @@ final class ReaderModel {
             ensureChapters(store: store)
         }
         let target: Int
-        if let pending = pendingScrollBlock {
+        var anchorBottom = false
+        if pendingScrollToEnd {
+            target = max(result.blocks.count - 1, 0)
+            anchorBottom = true
+            progress = 1.0
+        } else if let pending = pendingScrollBlock {
             target = pending
         } else if progress > 0 {
             target = Int(progress * Double(max(result.blocks.count - 1, 0)))
         } else {
             target = 0
         }
+        pendingScrollToEnd = false
         pendingScrollBlock = target
+        pendingScrollAnchorBottom = anchorBottom
         blockIndex = target
         sessionStart = Date()
         store.recordReading(
@@ -175,22 +184,28 @@ final class ReaderModel {
         }
     }
 
-    func consumeScrollTarget() -> Int? {
-        let value = pendingScrollBlock
+    func consumeScrollTarget() -> (index: Int, anchorBottom: Bool)? {
+        guard let value = pendingScrollBlock else {
+            pendingScrollAnchorBottom = false
+            return nil
+        }
+        let bottom = pendingScrollAnchorBottom
         pendingScrollBlock = nil
-        return value
+        pendingScrollAnchorBottom = false
+        return (value, bottom)
     }
 
     // MARK: - Navigation
 
-    func open(_ newChapter: Chapter, store: AppStore, progress: Double = 0, blockIndex: Int = 0) {
+    func open(_ newChapter: Chapter, store: AppStore, progress: Double = 0, blockIndex: Int = 0, atEnd: Bool = false) {
         if isLoading && sameChapter(chapter.url, newChapter.url) { return }
         saveElapsed(store: store)
         saveProgress(store: store)
         chapter = newChapter
-        self.progress = progress
-        self.blockIndex = blockIndex
-        pendingScrollBlock = blockIndex > 0 ? blockIndex : nil
+        self.progress = atEnd ? 1.0 : progress
+        self.blockIndex = atEnd ? 0 : blockIndex
+        pendingScrollBlock = atEnd ? nil : (blockIndex > 0 ? blockIndex : nil)
+        pendingScrollToEnd = atEnd
         isLoading = true
         if let index = chapters.firstIndex(where: { sameChapter($0.url, newChapter.url) }) {
             chapterIndex = index
@@ -198,9 +213,9 @@ final class ReaderModel {
         Task { await load(store: store) }
     }
 
-    func openPrevious(store: AppStore) {
+    func openPrevious(store: AppStore, atEnd: Bool = false) {
         guard let previous = previousChapter else { return }
-        open(previous, store: store)
+        open(previous, store: store, progress: atEnd ? 1.0 : 0, atEnd: atEnd)
     }
 
     func openNext(store: AppStore) {
@@ -514,10 +529,22 @@ struct ReaderView: View {
                     metrics.maxOffset = newValue.maxOffset
                     model.updateProgress(newValue.progress, store: store)
                 }
-                .onChange(of: model.content?.url) { _, _ in
+                .onChange(of: model.content?.url) { _, newValue in
+                    guard newValue != nil else { return }
                     let target = model.consumeScrollTarget()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                        proxy.scrollTo(target ?? 0, anchor: .top)
+                    scrollPosition.scrollTo(edge: .top)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                        guard let target else {
+                            scrollPosition.scrollTo(edge: .top)
+                            return
+                        }
+                        if target.anchorBottom {
+                            proxy.scrollTo(target.index, anchor: .bottom)
+                        } else if target.index > 0 {
+                            proxy.scrollTo(target.index, anchor: .top)
+                        } else {
+                            scrollPosition.scrollTo(edge: .top)
+                        }
                     }
                 }
                 .simultaneousGesture(
@@ -559,6 +586,18 @@ struct ReaderView: View {
 
     private func scrollByPage(_ direction: Int) {
         guard metrics.viewport > 0 else { return }
+        let tolerance: CGFloat = 3
+        if direction > 0 {
+            if metrics.offset >= metrics.maxOffset - tolerance {
+                model.openNext(store: store)
+                return
+            }
+        } else {
+            if metrics.offset <= tolerance {
+                model.openPrevious(store: store, atEnd: true)
+                return
+            }
+        }
         let step = max(metrics.viewport * 0.88, 120)
         let target = min(max(metrics.offset + CGFloat(direction) * step, 0), metrics.maxOffset)
         withAnimation(.easeInOut(duration: 0.22)) {

@@ -6,6 +6,17 @@ struct ProfileView: View {
     @State private var loading = false
     @State private var error: String?
     @State private var showLogoutConfirm = false
+    @State private var path = NavigationPath()
+
+    private var profileEditURL: String {
+        "https://\(store.currentDomain)/my/profile"
+    }
+
+    private var appVersionText: String {
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+        return "\(short) (\(build))"
+    }
 
     private var displayName: String {
         if let name = profile?.name, !name.isEmpty { return name }
@@ -14,7 +25,7 @@ struct ProfileView: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             ScrollView {
                 VStack(spacing: 18) {
                     profileCard
@@ -49,6 +60,11 @@ struct ProfileView: View {
             .task(id: store.currentDomain) {
                 profile = store.profile
                 await loadProfile(force: false)
+            }
+            .onChange(of: path.count) { oldValue, newValue in
+                if newValue < oldValue {
+                    Task { await loadProfile(force: true) }
+                }
             }
             .confirmationDialog("确定退出登录？", isPresented: $showLogoutConfirm, titleVisibility: .visible) {
                 Button("退出登录", role: .destructive) {
@@ -204,6 +220,13 @@ struct ProfileView: View {
             VStack(spacing: 0) {
                 if store.isLoggedIn {
                     menuRow(
+                        icon: "person.text.rectangle.fill",
+                        title: "个人信息",
+                        subtitle: "修改昵称、密码、私讯与黑名单",
+                        route: .profileEdit(url: profileEditURL)
+                    )
+                    Divider().padding(.leading, 52)
+                    menuRow(
                         icon: "bell.badge.fill",
                         title: "系统消息",
                         subtitle: "站内通知与回复",
@@ -221,7 +244,7 @@ struct ProfileView: View {
                 menuRow(
                     icon: "info.circle.fill",
                     title: "关于与开源许可",
-                    subtitle: "版本 1.0.0",
+                    subtitle: "版本 \(appVersionText)",
                     route: .licenses
                 )
             }
@@ -263,7 +286,7 @@ struct ProfileView: View {
 
     private var footer: some View {
         VStack(spacing: 4) {
-            Text("Esjzone iOS 1.0.0")
+            Text("Esjzone iOS \(appVersionText)")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
             Text("基于原 Android 项目重制的原生 SwiftUI 客户端")

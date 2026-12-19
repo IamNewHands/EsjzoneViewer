@@ -45,6 +45,9 @@ struct SettingsView: View {
             Section("账号") {
                 if store.isLoggedIn {
                     LabeledContent("当前邮箱", value: store.email ?? "-")
+                    NavigationLink(value: AppRoute.profileEdit(url: "https://\(store.currentDomain)/my/profile")) {
+                        Label("个人信息", systemImage: "person.text.rectangle")
+                    }
                     Button(role: .destructive) {
                         confirmLogout = true
                     } label: {

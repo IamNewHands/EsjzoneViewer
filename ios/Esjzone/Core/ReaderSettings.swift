@@ -254,8 +254,7 @@ enum TapAction: String, Codable, CaseIterable, Identifiable {
 
 enum TapLayout: String, Codable, CaseIterable, Identifiable {
     case nineGrid
-    case leftRightHalves
-    case topBottomHalves
+    case topBottomThirds
     case thirds
 
     var id: String { rawValue }
@@ -263,8 +262,7 @@ enum TapLayout: String, Codable, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .nineGrid: return "九宫格"
-        case .leftRightHalves: return "左右各半"
-        case .topBottomHalves: return "上下各半"
+        case .topBottomThirds: return "上下三等分"
         case .thirds: return "左右三等分"
         }
     }
@@ -272,16 +270,14 @@ enum TapLayout: String, Codable, CaseIterable, Identifiable {
     var zoneCount: Int {
         switch self {
         case .nineGrid: return 9
-        case .leftRightHalves, .topBottomHalves: return 2
-        case .thirds: return 3
+        case .topBottomThirds, .thirds: return 3
         }
     }
 
     var columns: Int {
         switch self {
         case .nineGrid: return 3
-        case .leftRightHalves: return 2
-        case .topBottomHalves: return 1
+        case .topBottomThirds: return 1
         case .thirds: return 3
         }
     }
@@ -289,8 +285,7 @@ enum TapLayout: String, Codable, CaseIterable, Identifiable {
     var rows: Int {
         switch self {
         case .nineGrid: return 3
-        case .leftRightHalves: return 1
-        case .topBottomHalves: return 2
+        case .topBottomThirds: return 3
         case .thirds: return 1
         }
     }
@@ -312,10 +307,8 @@ enum TapLayout: String, Codable, CaseIterable, Identifiable {
                 .previousPage, .toggleControls, .nextPage,
                 .previousPage, .nextChapter, .nextPage
             ]
-        case .leftRightHalves:
-            return [.previousChapter, .nextChapter]
-        case .topBottomHalves:
-            return [.previousPage, .nextPage]
+        case .topBottomThirds:
+            return [.previousPage, .toggleControls, .nextPage]
         case .thirds:
             return [.previousChapter, .toggleControls, .nextChapter]
         }
@@ -335,8 +328,7 @@ struct ReaderPreferences: Codable, Equatable {
     var showChapterName: Bool = true
     var tapLayout: TapLayout = .nineGrid
     var nineGridActions: [TapAction] = TapLayout.defaultActions(for: .nineGrid)
-    var leftRightActions: [TapAction] = TapLayout.defaultActions(for: .leftRightHalves)
-    var topBottomActions: [TapAction] = TapLayout.defaultActions(for: .topBottomHalves)
+    var topBottomActions: [TapAction] = TapLayout.defaultActions(for: .topBottomThirds)
     var thirdsActions: [TapAction] = TapLayout.defaultActions(for: .thirds)
 
     init() {}
@@ -344,7 +336,7 @@ struct ReaderPreferences: Codable, Equatable {
     enum CodingKeys: String, CodingKey {
         case theme, font, fontSize, lineSpacing, paragraphSpacing, horizontalPadding
         case firstLineIndent, brightness, eyeProtection, showChapterName
-        case tapLayout, nineGridActions, leftRightActions, topBottomActions, thirdsActions
+        case tapLayout, nineGridActions, topBottomActions, thirdsActions
     }
 
     init(from decoder: Decoder) throws {
@@ -359,11 +351,10 @@ struct ReaderPreferences: Codable, Equatable {
         brightness = try c.decodeIfPresent(Double.self, forKey: .brightness) ?? 1.0
         eyeProtection = try c.decodeIfPresent(Bool.self, forKey: .eyeProtection) ?? false
         showChapterName = try c.decodeIfPresent(Bool.self, forKey: .showChapterName) ?? true
-        tapLayout = try c.decodeIfPresent(TapLayout.self, forKey: .tapLayout) ?? .nineGrid
-        nineGridActions = Self.normalized(try c.decodeIfPresent([TapAction].self, forKey: .nineGridActions), layout: .nineGrid)
-        leftRightActions = Self.normalized(try c.decodeIfPresent([TapAction].self, forKey: .leftRightActions), layout: .leftRightHalves)
-        topBottomActions = Self.normalized(try c.decodeIfPresent([TapAction].self, forKey: .topBottomActions), layout: .topBottomHalves)
-        thirdsActions = Self.normalized(try c.decodeIfPresent([TapAction].self, forKey: .thirdsActions), layout: .thirds)
+        tapLayout = (try? c.decodeIfPresent(TapLayout.self, forKey: .tapLayout)) ?? .nineGrid
+        nineGridActions = Self.normalized(try? c.decodeIfPresent([TapAction].self, forKey: .nineGridActions), layout: .nineGrid)
+        topBottomActions = Self.normalized(try? c.decodeIfPresent([TapAction].self, forKey: .topBottomActions), layout: .topBottomThirds)
+        thirdsActions = Self.normalized(try? c.decodeIfPresent([TapAction].self, forKey: .thirdsActions), layout: .thirds)
     }
 
     private static func normalized(_ actions: [TapAction]?, layout: TapLayout) -> [TapAction] {
@@ -380,8 +371,7 @@ struct ReaderPreferences: Codable, Equatable {
     func actions(for layout: TapLayout) -> [TapAction] {
         switch layout {
         case .nineGrid: return nineGridActions
-        case .leftRightHalves: return leftRightActions
-        case .topBottomHalves: return topBottomActions
+        case .topBottomThirds: return topBottomActions
         case .thirds: return thirdsActions
         }
     }
@@ -390,8 +380,7 @@ struct ReaderPreferences: Codable, Equatable {
         let normalized = Self.normalized(actions, layout: layout)
         switch layout {
         case .nineGrid: nineGridActions = normalized
-        case .leftRightHalves: leftRightActions = normalized
-        case .topBottomHalves: topBottomActions = normalized
+        case .topBottomThirds: topBottomActions = normalized
         case .thirds: thirdsActions = normalized
         }
     }

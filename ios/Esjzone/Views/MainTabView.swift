@@ -48,6 +48,8 @@ struct RouteDestinationView: View {
             CommentsView(pageURL: pageUrl, title: title)
         case .systemMessages:
             SystemMessagesView()
+        case .profileEdit(let url):
+            ProfileEditWebView(urlString: url)
         case .web(let url):
             SafariView(urlString: url)
         case .licenses:

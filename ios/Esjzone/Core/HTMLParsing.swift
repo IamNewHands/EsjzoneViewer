@@ -126,11 +126,11 @@ enum HTMLParsers {
         return ""
     }
 
-    static func firstMatch(in text: String, pattern: String) -> String? {
+    static func firstMatch(in text: String, pattern: String, group: Int = 1) -> String? {
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
         let ns = text as NSString
-        guard let match = regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)), match.numberOfRanges > 1 else { return nil }
-        return ns.substring(with: match.range(at: 1))
+        guard let match = regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)), match.numberOfRanges > group else { return nil }
+        return ns.substring(with: match.range(at: group))
     }
 
     static func parseNovelCard(_ card: Element, r18: Bool, layout: NovelCardLayout, baseURL: String) -> NovelCard? {
@@ -748,7 +748,7 @@ enum HTMLParsers {
         for label in doc.q("div.user-cover .info-label, .user-cover .info-label") {
             let candidates = [label.attrT("data-original-title"), label.attrT("title"), label.attrT("data-bs-original-title")]
             for raw in candidates where !raw.isEmpty {
-                if let value = firstMatch(in: raw, pattern: "([\\d,]+)\\s*/\\s*([\\d,]+)") {
+                if let value = firstMatch(in: raw, pattern: "([\\d,]+)\\s*/\\s*([\\d,]+)", group: 2) {
                     if let number = Int(value.replacingOccurrences(of: ",", with: "")), number > 0 {
                         expRequired = number
                         break

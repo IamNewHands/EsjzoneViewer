@@ -324,11 +324,7 @@ struct TapZoneEditor: View {
     }
 
     private var cellHeight: CGFloat {
-        switch layout.rows {
-        case 1: return 72
-        case 2: return 58
-        default: return 48
-        }
+        layout.rows == 1 ? 72 : 48
     }
 
     private func setAction(_ action: TapAction, at index: Int) {

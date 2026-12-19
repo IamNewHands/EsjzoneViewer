@@ -323,6 +323,7 @@ enum AppRoute: Hashable {
     case stats
     case comments(pageUrl: String, title: String)
     case systemMessages
+    case profileEdit(url: String)
     case web(url: String)
     case licenses
 }
