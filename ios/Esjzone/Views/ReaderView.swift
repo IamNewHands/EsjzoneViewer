@@ -356,6 +356,8 @@ struct ReaderView: View {
     @State private var password = ""
     @State private var scrollPosition = ScrollPosition(edge: .top)
     @State private var metrics = ReaderScrollMetricsBox()
+    @State private var speech = SpeechReader()
+    @State private var autoSpeakNext = false
 
     init(route: ReaderRoute) {
         self.route = route
@@ -446,16 +448,23 @@ struct ReaderView: View {
             }
         }
         .task {
+            speech.onFinishChapter = {
+                guard let next = model.nextChapter else { return }
+                autoSpeakNext = true
+                model.open(next, store: store)
+            }
             if model.content == nil && !model.passwordRequired {
                 await model.load(store: store)
             }
         }
         .onDisappear {
+            speech.stop()
             model.saveElapsed(store: store)
             model.saveProgress(store: store)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
+                speech.pause()
                 model.saveElapsed(store: store)
                 model.saveProgress(store: store)
             }
@@ -534,9 +543,16 @@ struct ReaderView: View {
                     scrollPosition = ScrollPosition(edge: .top)
                     metrics.offset = 0
                     metrics.maxOffset = 0
+                    if speech.isSpeaking {
+                        speech.stop()
+                    }
                 }
                 .onChange(of: model.content?.url) { _, newValue in
                     guard newValue != nil else { return }
+                    if autoSpeakNext, let blocks = model.content?.blocks {
+                        autoSpeakNext = false
+                        speech.speak(blocks: blocks)
+                    }
                     let target = model.consumeScrollTarget()
                     scrollPosition.scrollTo(edge: .top)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
@@ -654,6 +670,7 @@ struct ReaderView: View {
                     .foregroundStyle(secondary)
                 Spacer()
             }
+            speechBar
             HStack(spacing: 12) {
                 if let previous = model.previousChapter {
                     Button {
@@ -686,6 +703,49 @@ struct ReaderView: View {
             }
         }
         .padding(.top, 18)
+    }
+
+    private var speechBar: some View {
+        HStack(spacing: 10) {
+            Button {
+                autoSpeakNext = false
+                speech.toggle(blocks: model.content?.blocks ?? [])
+            } label: {
+                Label(speechButtonTitle, systemImage: speechButtonIcon)
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+            }
+            .buttonStyle(.glass)
+            .tint(store.palette.accent)
+
+            if speech.isSpeaking {
+                Button {
+                    autoSpeakNext = false
+                    speech.stop()
+                } label: {
+                    Label("停止", systemImage: "stop.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(height: 44)
+                        .padding(.horizontal, 16)
+                }
+                .buttonStyle(.glass)
+            }
+        }
+    }
+
+    private var speechButtonTitle: String {
+        if speech.isSpeaking {
+            return speech.isPaused ? "继续朗读" : "暂停朗读"
+        }
+        return "语音朗读"
+    }
+
+    private var speechButtonIcon: String {
+        if speech.isSpeaking {
+            return speech.isPaused ? "play.fill" : "pause.fill"
+        }
+        return "speaker.wave.2.fill"
     }
 
     // MARK: - Password / error
