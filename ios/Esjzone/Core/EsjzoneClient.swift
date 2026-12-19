@@ -1,0 +1,883 @@
+import Foundation
+import SwiftSoup
+
+struct AuthContext: Hashable, Sendable {
+    var domain: String
+    var loggedIn: Bool
+    var email: String?
+}
+
+enum EsjError: Error, LocalizedError {
+    case invalidURL
+    case network(String)
+    case http(Int)
+    case parse(String)
+    case removed
+    case untrusted
+    case notLoggedIn
+    case emptyResponse
+    case emptyContent
+    case passwordRequired
+    case passwordRejected(String)
+    case challenge(String)
+    case unsupportedExternal
+    case invalidToken
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidURL: return "链接无效"
+        case .network(let message): return "网络错误：\(message)"
+        case .http(let code): return "服务器返回 HTTP \(code)"
+        case .parse(let message): return message
+        case .removed: return "此小说可能已被下架或删除"
+        case .untrusted: return "站点返回了登录页或异常页面，请检查登录状态"
+        case .notLoggedIn: return "请先登录"
+        case .emptyResponse: return "服务器返回了空响应"
+        case .emptyContent: return "章节内容为空"
+        case .passwordRequired: return "该章节需要密码"
+        case .passwordRejected(let message): return message
+        case .challenge(let url): return "需要完成人机验证：\(url)"
+        case .unsupportedExternal: return "不支持的外部章节链接"
+        case .invalidToken: return "授权令牌获取失败"
+        }
+    }
+}
+
+enum PageKind {
+    case generic
+    case home
+    case detail
+    case chapter
+    case account
+    case list
+    case search
+    case weeklyUpdate
+}
+
+enum LoginOutcome {
+    case success(SiteSession)
+    case failed(String)
+}
+
+private final class TempCookieJar {
+    var cookies: [String: String] = [:]
+}
+
+private func extractSetCookies(_ response: HTTPURLResponse, url: URL) -> [String: String] {
+    var fields: [String: String] = [:]
+    for (key, value) in response.allHeaderFields {
+        if let name = key as? String {
+            fields[name] = "\(value)"
+            if name.lowercased() == "set-cookie" {
+                fields["Set-Cookie"] = "\(value)"
+            }
+        }
+    }
+    guard fields["Set-Cookie"] != nil else { return [:] }
+    let cookies = HTTPCookie.cookies(withResponseHeaderFields: fields, for: url)
+    var result: [String: String] = [:]
+    for cookie in cookies {
+        result[cookie.name] = cookie.value
+    }
+    return result
+}
+
+private func mergeCookieDictionaries(_ base: [String: String], _ extra: [String: String]) -> [String: String] {
+    var merged = base
+    for (key, value) in extra {
+        if value.isEmpty || value.lowercased() == "deleted" {
+            merged.removeValue(forKey: key)
+        } else {
+            merged[key] = value
+        }
+    }
+    return merged
+}
+
+private final class RedirectCookieCollector: NSObject, URLSessionTaskDelegate {
+    private let lock = NSLock()
+    private var collected: [String: String] = [:]
+    private let initialCookieHeader: String
+
+    init(cookieHeader: String) {
+        self.initialCookieHeader = cookieHeader
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        var updated = request
+        if let url = response.url {
+            let cookies = extractSetCookies(response, url: url)
+            if !cookies.isEmpty {
+                lock.lock()
+                collected = mergeCookieDictionaries(collected, cookies)
+                let merged = collected
+                lock.unlock()
+
+                var pairs: [String: String] = [:]
+                let existing = updated.value(forHTTPHeaderField: "Cookie") ?? initialCookieHeader
+                for part in existing.split(separator: ";") {
+                    let pieces = part.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                    if pieces.count == 2 { pairs[pieces[0]] = pieces[1] }
+                }
+                for (key, value) in merged { pairs[key] = value }
+                let header = pairs.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
+                updated.setValue(header, forHTTPHeaderField: "Cookie")
+            }
+        }
+        completionHandler(updated)
+    }
+
+    func takeCollected() -> [String: String] {
+        lock.lock(); defer { lock.unlock() }
+        let result = collected
+        collected = [:]
+        return result
+    }
+}
+
+private actor LoginGate {
+    private var continuation: CheckedContinuation<(outcome: LoginOutcome, domain: String), Never>?
+    private let preferred: String
+    private var remaining: Int
+    private var preferredFailure: (LoginOutcome, String)?
+    private var otherFailure: (LoginOutcome, String)?
+    private var finished = false
+
+    init(continuation: CheckedContinuation<(outcome: LoginOutcome, domain: String), Never>, preferred: String, total: Int) {
+        self.continuation = continuation
+        self.preferred = preferred
+        self.remaining = total
+    }
+
+    func finish(domain: String, outcome: LoginOutcome) {
+        guard !finished else { return }
+        switch outcome {
+        case .success:
+            finished = true
+            continuation?.resume(returning: (outcome, domain))
+            continuation = nil
+        case .failed:
+            remaining -= 1
+            if domain == preferred {
+                preferredFailure = (outcome, domain)
+            } else {
+                otherFailure = (outcome, domain)
+            }
+            if remaining <= 0 {
+                finished = true
+                let result = preferredFailure ?? otherFailure ?? (outcome, domain)
+                continuation?.resume(returning: result)
+                continuation = nil
+            }
+        }
+    }
+}
+
+final class EsjzoneClient: @unchecked Sendable {
+    static let shared = EsjzoneClient()
+
+    private let session: URLSession
+    private let userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+    private init() {
+        let config = URLSessionConfiguration.default
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.httpCookieAcceptPolicy = .never
+        config.timeoutIntervalForRequest = 18
+        config.timeoutIntervalForResource = 40
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.urlCache = nil
+        config.httpMaximumConnectionsPerHost = 6
+        session = URLSession(configuration: config)
+    }
+
+    // MARK: - Helpers
+
+    private func baseHeaders() -> [String: String] {
+        [
+            "User-Agent": userAgent,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8"
+        ]
+    }
+
+    private func sessionDomain(for host: String) -> String? {
+        let normalized = host.lowercased().replacingOccurrences(of: "www.", with: "")
+        for domain in EsjzoneURL.domains {
+            let candidate = domain.lowercased().replacingOccurrences(of: "www.", with: "")
+            if candidate == normalized { return domain }
+        }
+        return nil
+    }
+
+    private func cookieHeader(for url: URL) -> String {
+        guard let host = url.host, let domain = sessionDomain(for: host) else { return "" }
+        return SessionStore.shared.cookieHeader(for: domain)
+    }
+
+    private func percentEncode(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._*")) ?? value
+    }
+
+    private func formEncode(_ form: [(String, String)]) -> String {
+        form.map { "\(percentEncode($0.0))=\(percentEncode($0.1))" }.joined(separator: "&")
+    }
+
+    private func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse, [String: String]) {
+        let collector = RedirectCookieCollector(cookieHeader: request.value(forHTTPHeaderField: "Cookie") ?? "")
+        do {
+            let (data, response) = try await session.data(for: request, delegate: collector)
+            guard let http = response as? HTTPURLResponse else { throw EsjError.network("服务器响应无效") }
+            return (data, http, collector.takeCollected())
+        } catch let error as EsjError {
+            throw error
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
+        } catch {
+            throw EsjError.network(error.localizedDescription)
+        }
+    }
+
+    private func decodeText(_ data: Data, contentType: String?) -> String {
+        if let type = contentType?.lowercased(), type.contains("gbk") || type.contains("gb2312") || type.contains("gb18030") {
+            if let decoded = decodeGBK(data) { return decoded }
+        }
+        if let decoded = String(data: data, encoding: .utf8) { return decoded }
+        if let decoded = decodeGBK(data) { return decoded }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private func decodeGBK(_ data: Data) -> String? {
+        let encoding = CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))
+        return String(data: data, encoding: String.Encoding(rawValue: encoding))
+    }
+
+    private func jsonStatus(_ body: String) -> Int? {
+        guard let data = body.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let raw = object["status"] else { return nil }
+        if let value = raw as? Int { return value }
+        if let value = raw as? String { return Int(value.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        if let value = raw as? Double { return Int(value) }
+        if let value = raw as? NSNumber { return value.intValue }
+        return nil
+    }
+
+    // MARK: - Validation
+
+    private func hasEsjStructureMarker(_ lower: String) -> Bool {
+        lower.contains("id=\"integration\"") ||
+            lower.contains("class=\"comments-section") ||
+            lower.contains("class=\"book-detail") ||
+            lower.contains("class=\"product-item") ||
+            (lower.contains("<nav") && lower.contains("<section"))
+    }
+
+    private func looksLikeLoginPage(_ lower: String) -> Bool {
+        let hasPassword = lower.contains("name=\"pwd\"") || lower.contains("name='pwd'") || lower.contains("type=\"password\"")
+        return hasPassword && (lower.contains("login") || lower.contains("登录"))
+    }
+
+    private func hasScriptLoginRedirect(_ body: String) -> Bool {
+        if body.lowercased().contains("<html") { return false }
+        return body.range(of: "window\\s*\\.\\s*location\\s*\\.\\s*href\\s*=\\s*['\"]/?my/login", options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    private func hasRemovedScript(_ body: String) -> Bool {
+        if body.lowercased().contains("<html") { return false }
+        let alert = body.range(of: "alert\\s*\\(\\s*['\"][^'\"]*此[小書书][說说]可能已被下架或[刪删]除", options: [.regularExpression, .caseInsensitive]) != nil
+        let homeRedirect = body.range(of: "window\\s*\\.\\s*location\\s*\\.\\s*href\\s*=\\s*['\"]/(?:['\"])", options: [.regularExpression, .caseInsensitive]) != nil
+        return alert && homeRedirect
+    }
+
+    private func looksLikeBlockPage(_ lower: String) -> Bool {
+        if hasEsjStructureMarker(lower) { return false }
+        let markers = [
+            "challenge-stage", "challenge-form", "cf-turnstile", "challenge-error",
+            "cf-error-", "just a moment", "attention required", "access denied",
+            "403 forbidden", "cf-chl-", "turnstile", "captcha", "security check",
+            "rate limited", "temporarily blocked", "verify you are human",
+            "checking your browser", "enable javascript and cookies"
+        ]
+        return markers.contains { lower.contains($0) }
+    }
+
+    private func validateBody(_ body: String, kind: PageKind, url: String) -> EsjError? {
+        if body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .emptyResponse }
+        let lower = body.lowercased()
+        if kind == .detail || kind == .chapter {
+            if hasRemovedScript(body) { return .removed }
+        }
+        if hasScriptLoginRedirect(body) || looksLikeLoginPage(lower) {
+            return .untrusted
+        }
+        if looksLikeBlockPage(lower) {
+            return .challenge(url)
+        }
+        if !lower.contains("<html") || !lower.contains("<body") {
+            return .untrusted
+        }
+        if !(lower.contains("esjzone") || hasEsjStructureMarker(lower)) {
+            return .untrusted
+        }
+        return nil
+    }
+
+    // MARK: - Low-level requests
+
+    private func fetchHTML(url: String, kind: PageKind) async throws -> String {
+        guard let parsed = URL(string: url) else { throw EsjError.invalidURL }
+        var request = URLRequest(url: parsed)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 18
+        var headers = baseHeaders()
+        let cookieHeader = cookieHeader(for: parsed)
+        if !cookieHeader.isEmpty { headers["Cookie"] = cookieHeader }
+        for (key, value) in headers {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+        let (data, http, redirectCookies) = try await perform(request)
+        if let host = parsed.host, let domain = sessionDomain(for: host) {
+            var cookies = redirectCookies
+            cookies = mergeCookieDictionaries(cookies, extractSetCookies(http, url: parsed))
+            if !cookies.isEmpty {
+                SessionStore.shared.mergeCookies(domain: domain, cookies: cookies)
+            }
+        }
+        guard (200...299).contains(http.statusCode) else {
+            throw EsjError.http(http.statusCode)
+        }
+        let body = decodeText(data, contentType: http.value(forHTTPHeaderField: "Content-Type"))
+        if let error = validateBody(body, kind: kind, url: url) {
+            throw error
+        }
+        return body
+    }
+
+    private func rawForm(url: String, form: [(String, String)], headers: [String: String], jar: TempCookieJar) async throws -> String {
+        guard let parsed = URL(string: url) else { throw EsjError.invalidURL }
+        var request = URLRequest(url: parsed)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 20
+        for (key, value) in headers {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+        request.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
+        request.httpBody = formEncode(form).data(using: .utf8)
+        if !jar.cookies.isEmpty {
+            request.setValue(jar.cookies.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "; "), forHTTPHeaderField: "Cookie")
+        }
+        let (data, http, redirectCookies) = try await perform(request)
+        jar.cookies = mergeCookieDictionaries(jar.cookies, redirectCookies)
+        jar.cookies = mergeCookieDictionaries(jar.cookies, extractSetCookies(http, url: parsed))
+        guard (200...299).contains(http.statusCode) else {
+            throw EsjError.http(http.statusCode)
+        }
+        return decodeText(data, contentType: http.value(forHTTPHeaderField: "Content-Type"))
+    }
+
+    private func postForm(url: String, form: [(String, String)], auth: AuthContext, headers: [String: String]) async throws -> String {
+        guard let parsed = URL(string: url) else { throw EsjError.invalidURL }
+        var request = URLRequest(url: parsed)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 20
+        var allHeaders = baseHeaders()
+        allHeaders["Accept"] = headers["Accept"] ?? "application/json, text/javascript, */*; q=0.01"
+        allHeaders["X-Requested-With"] = "XMLHttpRequest"
+        for (key, value) in headers { allHeaders[key] = value }
+        let cookieHeader = cookieHeader(for: parsed)
+        if !cookieHeader.isEmpty { allHeaders["Cookie"] = cookieHeader }
+        for (key, value) in allHeaders {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+        request.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
+        request.httpBody = formEncode(form).data(using: .utf8)
+        let (data, http, redirectCookies) = try await perform(request)
+        if let host = parsed.host, let domain = sessionDomain(for: host) {
+            var cookies = redirectCookies
+            cookies = mergeCookieDictionaries(cookies, extractSetCookies(http, url: parsed))
+            if !cookies.isEmpty {
+                SessionStore.shared.mergeCookies(domain: domain, cookies: cookies)
+            }
+        }
+        guard (200...299).contains(http.statusCode) else {
+            throw EsjError.http(http.statusCode)
+        }
+        return decodeText(data, contentType: http.value(forHTTPHeaderField: "Content-Type"))
+    }
+
+    // MARK: - Page cache
+
+    private func pageCacheKey(auth: AuthContext, url: String) -> String {
+        let scope = auth.loggedIn ? "account" : "guest"
+        return "\(scope)|\(EsjzoneURL.canonicalCacheURL(url))"
+    }
+
+    func getPage(
+        auth: AuthContext,
+        url: String,
+        maxAge: TimeInterval,
+        forceRefresh: Bool = false,
+        kind: PageKind = .generic
+    ) async throws -> String {
+        let resolved = EsjzoneURL.resolve(url, base: EsjzoneURL.baseForSession(auth))
+        guard !resolved.isEmpty else { throw EsjError.invalidURL }
+        let key = pageCacheKey(auth: auth, url: resolved)
+
+        if !forceRefresh, let cached = PageCache.shared.read(key: key, maxAge: maxAge), validateBody(cached, kind: kind, url: resolved) == nil {
+            return cached
+        }
+        var stale: String? = nil
+        if let staleBody = PageCache.shared.readStale(key: key), validateBody(staleBody, kind: kind, url: resolved) == nil {
+            stale = staleBody
+        }
+        do {
+            let body = try await fetchHTML(url: resolved, kind: kind)
+            PageCache.shared.write(key: key, body: body)
+            return body
+        } catch let error as EsjError {
+            if case .removed = error {
+                if !forceRefresh, let stale = stale { return stale }
+                throw error
+            }
+            if case .passwordRequired = error { throw error }
+            if let stale = stale { return stale }
+            throw error
+        } catch {
+            if let stale = stale { return stale }
+            throw error
+        }
+    }
+
+    // MARK: - Login / Logout
+
+    func login(email: String, password: String, domain: String) async -> LoginOutcome {
+        let base = EsjzoneURL.baseForDomain(domain)
+        let jar = TempCookieJar()
+        do {
+            let loginPageURL = EsjzoneURL.resolve("/my/login", base: base)
+            let tokenBody = try await rawForm(url: loginPageURL, form: [("plxf", "getAuthToken")], headers: baseHeaders(), jar: jar)
+            guard let token = HTMLParsers.firstMatch(in: tokenBody, pattern: "<JinJing>([^<]+)</JinJing>"), !token.isEmpty else {
+                return .failed("登录令牌获取失败")
+            }
+            var headers = baseHeaders()
+            headers["Authorization"] = token
+            let endpoint = EsjzoneURL.resolve("/inc/mem_login.php", base: base)
+            let body = try await rawForm(
+                url: endpoint,
+                form: [("email", email), ("pwd", password), ("remember_me", "on")],
+                headers: headers,
+                jar: jar
+            )
+            guard let status = jsonStatus(body) else {
+                return .failed("登录响应无效")
+            }
+            if status == 206 { return .failed("邮箱或密码错误") }
+            if status != 200 { return .failed("登录失败（状态 \(status)）") }
+            let key = jar.cookies["ews_key"] ?? ""
+            let tokenCookie = jar.cookies["ews_token"] ?? ""
+            if key.isEmpty || tokenCookie.isEmpty {
+                return .failed("登录成功但缺少会话 Cookie")
+            }
+            let normalizedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let session = SiteSession(domain: domain, cookies: jar.cookies, email: normalizedEmail, updatedAt: Date())
+            SessionStore.shared.save(session)
+            return .success(session)
+        } catch {
+            let message = (error as? EsjError)?.localizedDescription ?? error.localizedDescription
+            return .failed(message)
+        }
+    }
+
+    func loginMirrors(email: String, password: String, preferredDomain: String) async -> (outcome: LoginOutcome, domain: String) {
+        await withCheckedContinuation { continuation in
+            let gate = LoginGate(continuation: continuation, preferred: preferredDomain, total: EsjzoneURL.domains.count)
+            for domain in EsjzoneURL.domains {
+                Task.detached { [weak self] in
+                    guard let self = self else { return }
+                    let outcome = await self.login(email: email, password: password, domain: domain)
+                    await gate.finish(domain: domain, outcome: outcome)
+                }
+            }
+        }
+    }
+
+    func logout(domain: String) async {
+        let base = EsjzoneURL.baseForDomain(domain)
+        let url = EsjzoneURL.resolve("/my/logout", base: base)
+        _ = try? await fetchHTML(url: url, kind: .generic)
+        SessionStore.shared.clear(domain: domain)
+        PageCache.shared.clear()
+    }
+
+    // MARK: - Auth token
+
+    func requestAuthToken(auth: AuthContext, url: String) async throws -> String {
+        let body = try await postForm(
+            url: url,
+            form: [("plxf", "getAuthToken")],
+            auth: auth,
+            headers: ["Accept": "text/javascript, text/html, application/xml, text/xml, */*"]
+        )
+        guard let token = HTMLParsers.firstMatch(in: body, pattern: "<JinJing>([^<]+)</JinJing>"), !token.isEmpty else {
+            throw EsjError.invalidToken
+        }
+        return token
+    }
+
+    // MARK: - Home / lists / search
+
+    func fetchHome(auth: AuthContext, forceRefresh: Bool = false) async throws -> HomeData {
+        let base = EsjzoneURL.baseForSession(auth)
+        let homeURL = base + "/"
+        let weeklyURL = base + "/update/"
+        let weeklyTask = Task { [weak self] () -> [WeeklyUpdateDay] in
+            guard let self = self else { return [] }
+            do {
+                let html = try await self.getPage(auth: auth, url: weeklyURL, maxAge: PageCacheTTL.weeklyUpdate, forceRefresh: forceRefresh, kind: .weeklyUpdate)
+                return try HTMLParsers.parseWeeklyUpdates(html, baseURL: weeklyURL)
+            } catch {
+                return []
+            }
+        }
+        let html = try await getPage(auth: auth, url: homeURL, maxAge: PageCacheTTL.home, forceRefresh: forceRefresh, kind: .home)
+        var data = try HTMLParsers.parseHome(html, baseURL: homeURL)
+        data.weeklyUpdates = await weeklyTask.value
+        return data
+    }
+
+    func enrichWeeklyPopular(auth: AuthContext, item: WeeklyPopular) async -> WeeklyPopular? {
+        let base = EsjzoneURL.baseForSession(auth)
+        let url = EsjzoneURL.resolve(item.url, base: base)
+        guard !url.isEmpty,
+              let html = try? await getPage(auth: auth, url: url, maxAge: PageCacheTTL.detail, kind: .detail),
+              let doc = HTMLParsers.parseDocument(html, baseURL: url) else { return nil }
+        let detail = doc.q1(".book-detail") ?? doc.body()
+        var preview = ""
+        if let element = doc.q1(".book-description, #description, .description, [data-description]") {
+            let blocks = ContentParser.parseBlocks(from: element, baseURL: url)
+            preview = blocks.compactMap { block -> String? in
+                guard block.kind == .paragraph else { return nil }
+                let text = block.parts.map { $0.text }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+                return text.isEmpty ? nil : text
+            }.joined(separator: " ")
+            preview = preview.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            preview = preview.replacingOccurrences(of: "^(?:小说|小說)(?:web版)?(?:简介|簡介)[:：]\\s*", with: "", options: .regularExpression)
+            if preview.count > 100 { preview = String(preview.prefix(99)) + "…" }
+        }
+        var seenTags = Set<String>()
+        var tags: [String] = []
+        for tag in doc.q(".widget-tags a, .widget-tags a.tag, a.tag[href*='/tags/'], .book-detail .tags a, .book-tags a") {
+            let text = tag.txt()
+            if !text.isEmpty && seenTags.insert(text).inserted { tags.append(text) }
+        }
+        let type = HTMLParsers.stripDetailLabel(detail?.q1("ul li[data-field='type'], ul li")?.txt() ?? "")
+        let views = Int((doc.q1("#vtimes")?.txt() ?? "").filter { $0.isNumber }) ?? 0
+        let likes = Int((doc.q1("#favorite")?.txt() ?? "").filter { $0.isNumber }) ?? 0
+        let author = detail?.q1("ul li a[href^='/tags/'], a[href^='/tags/']")?.txt()
+        let name = detail?.q1("h2")?.txt()
+
+        var enriched = item
+        enriched.coverUrl = HTMLParsers.coverURL(fromImage: doc.q1(".product-gallery img, .book-detail img"), baseURL: url)
+        enriched.descriptionPreview = preview
+        enriched.type = type
+        enriched.views = views
+        enriched.likes = likes
+        enriched.isAdult = tags.contains { $0.lowercased() == "r18" }
+        if let author = author, !author.isEmpty { enriched.author = author }
+        if let name = name, !name.isEmpty { enriched.name = name }
+        enriched.enriched = true
+        return enriched
+    }
+
+    func fetchList(auth: AuthContext, category: Int, sort: Int, page: Int, forceRefresh: Bool = false) async throws -> (cards: [NovelCard], totalPages: Int) {
+        let url = EsjzoneURL.listURL(category: category, sort: sort, page: page > 1 ? page : nil, domain: auth.domain)
+        let html = try await getPage(auth: auth, url: url, maxAge: PageCacheTTL.list, forceRefresh: forceRefresh, kind: .list)
+        return try HTMLParsers.parseListPage(html, baseURL: url)
+    }
+
+    func search(auth: AuthContext, keyword: String, category: Int, sort: Int, page: Int, forceRefresh: Bool = false) async throws -> (cards: [NovelCard], totalPages: Int) {
+        let url = EsjzoneURL.tagsURL(keyword: keyword, category: category, sort: sort, page: page > 1 ? page : nil, domain: auth.domain)
+        let html = try await getPage(auth: auth, url: url, maxAge: PageCacheTTL.search, forceRefresh: forceRefresh, kind: .search)
+        return try HTMLParsers.parseListPage(html, baseURL: url)
+    }
+
+    // MARK: - Detail
+
+    func fetchNovelDetail(auth: AuthContext, url: String, name: String, forceRefresh: Bool = false) async throws -> NovelDetail {
+        let base = EsjzoneURL.baseForSession(auth)
+        let resolved = EsjzoneURL.resolve(url, base: base)
+        guard !resolved.isEmpty else { throw EsjError.invalidURL }
+        let html = try await getPage(auth: auth, url: resolved, maxAge: PageCacheTTL.detail, forceRefresh: forceRefresh, kind: .detail)
+        return try HTMLParsers.parseNovelDetail(html, url: resolved, fallbackName: name)
+    }
+
+    // MARK: - Chapter
+
+    func chapterSource(for url: String) -> ChapterSource {
+        guard let host = URLComponents(string: url)?.host?.lowercased() else { return .external }
+        if EsjzoneURL.isEsjHost(host) { return .esj }
+        if host.contains("wenku8") { return .wenku8 }
+        return .external
+    }
+
+    func getChapter(auth: AuthContext, chapter: Chapter, novelUrl: String?, forceRefresh: Bool = false, allowDownloaded: Bool = true) async throws -> ChapterContent {
+        let base = EsjzoneURL.baseForSession(auth)
+        let targetURL = EsjzoneURL.resolve(chapter.url, base: base)
+        guard !targetURL.isEmpty else { throw EsjError.invalidURL }
+        if allowDownloaded, let downloaded = DownloadManager.shared.chapter(novelUrl: novelUrl, chapterUrl: targetURL) {
+            return downloaded
+        }
+        let source = chapterSource(for: targetURL)
+        switch source {
+        case .esj:
+            let key = pageCacheKey(auth: auth, url: targetURL)
+            if !forceRefresh, let cached = PageCache.shared.read(key: key, maxAge: PageCacheTTL.chapter),
+               let parsed = try? HTMLParsers.parseChapter(cached, chapter: chapter, url: targetURL) {
+                return parsed
+            }
+            var stale: String? = nil
+            if let staleBody = PageCache.shared.readStale(key: key),
+               (try? HTMLParsers.parseChapter(staleBody, chapter: chapter, url: targetURL)) != nil {
+                stale = staleBody
+            }
+            do {
+                let html = try await fetchHTML(url: targetURL, kind: .chapter)
+                let parsed = try HTMLParsers.parseChapter(html, chapter: chapter, url: targetURL)
+                PageCache.shared.write(key: key, body: html)
+                return parsed
+            } catch let error as EsjError {
+                if case .passwordRequired = error { throw error }
+                if case .removed = error {
+                    if !forceRefresh, let stale = stale, let parsed = try? HTMLParsers.parseChapter(stale, chapter: chapter, url: targetURL) {
+                        return parsed
+                    }
+                    throw error
+                }
+                if let stale = stale, let parsed = try? HTMLParsers.parseChapter(stale, chapter: chapter, url: targetURL) {
+                    return parsed
+                }
+                throw error
+            }
+        case .wenku8:
+            let html = try await fetchExternalHTML(url: targetURL)
+            return try parseExternalChapterHTML(html, chapter: chapter, url: targetURL)
+        case .external:
+            throw EsjError.unsupportedExternal
+        }
+    }
+
+    func unlockChapter(auth: AuthContext, chapter: Chapter, password: String) async throws -> ChapterContent {
+        let base = EsjzoneURL.baseForSession(auth)
+        let targetURL = EsjzoneURL.resolve(chapter.url, base: base)
+        guard !targetURL.isEmpty else { throw EsjError.invalidURL }
+        let html = try await fetchHTML(url: targetURL, kind: .chapter)
+        guard let doc = HTMLParsers.parseDocument(html, baseURL: targetURL) else { throw EsjError.parse("章节解析失败") }
+        if !HTMLParsers.isPasswordProtectedChapter(doc) {
+            return try HTMLParsers.parseChapter(html, chapter: chapter, url: targetURL)
+        }
+        let token = try await requestAuthToken(auth: auth, url: targetURL)
+        let endpoint = EsjzoneURL.resolve("/inc/forum_pw.php", base: base)
+        let body = try await postForm(
+            url: endpoint,
+            form: [("pw", password)],
+            auth: auth,
+            headers: ["Authorization": token, "X-Requested-With": "XMLHttpRequest", "Accept": "application/json, text/javascript, */*; q=0.01"]
+        )
+        guard let data = body.data(using: .utf8),
+              let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw EsjError.parse("密码响应无效")
+        }
+        let status: Int? = {
+            if let value = payload["status"] as? Int { return value }
+            if let value = payload["status"] as? String { return Int(value) }
+            if let value = payload["status"] as? Double { return Int(value) }
+            if let value = payload["status"] as? NSNumber { return value.intValue }
+            return nil
+        }()
+        if status == 206 {
+            throw EsjError.passwordRejected((payload["msg"] as? String)?.nonEmpty ?? "密码错误")
+        }
+        guard status == 200 else { throw EsjError.passwordRejected("密码验证失败") }
+        guard let unlockedHTML = payload["html"] as? String, !unlockedHTML.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw EsjError.emptyContent
+        }
+        let blocks: [ReaderBlock]
+        do {
+            let fragmentDoc = try SwiftSoup.parseBodyFragment(unlockedHTML, targetURL)
+            guard let fragmentBody = fragmentDoc.body() else { throw EsjError.emptyContent }
+            blocks = ContentParser.parseBlocks(from: fragmentBody, baseURL: targetURL)
+        } catch let error as EsjError {
+            throw error
+        } catch {
+            throw EsjError.parse("解锁内容解析失败")
+        }
+        if blocks.isEmpty { throw EsjError.emptyContent }
+        let previous = HTMLParsers.parseChapterNav(doc.q1("a.btn-prev, a[rel='prev'], a[data-direction='previous']"), baseURL: targetURL)
+        let next = HTMLParsers.parseChapterNav(doc.q1("a.btn-next, a[rel='next'], a[data-direction='next']"), baseURL: targetURL)
+        return ChapterContent(
+            title: chapter.name,
+            url: targetURL,
+            blocks: blocks,
+            contentHTML: unlockedHTML,
+            previous: previous,
+            next: next,
+            source: .esj
+        )
+    }
+
+    // MARK: - Wenku8 external
+
+    private func fetchExternalHTML(url: String) async throws -> String {
+        guard let parsed = URL(string: url) else { throw EsjError.invalidURL }
+        var request = URLRequest(url: parsed)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 22
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("https://www.esjzone.cc/", forHTTPHeaderField: "Referer")
+        request.setValue("zh-TW,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        let (data, http, _) = try await perform(request)
+        guard (200...299).contains(http.statusCode) else { throw EsjError.http(http.statusCode) }
+        let body = decodeText(data, contentType: http.value(forHTTPHeaderField: "Content-Type"))
+        let lower = body.lowercased()
+        if http.value(forHTTPHeaderField: "cf-mitigated") != nil ||
+            lower.contains("just a moment") || lower.contains("challenge-platform") || lower.contains("cf-chl-") ||
+            lower.contains("verify you are human") || lower.contains("turnstile") {
+            throw EsjError.challenge(url)
+        }
+        guard let doc = HTMLParsers.parseDocument(body, baseURL: url) else { throw EsjError.parse("文库章节解析失败") }
+        guard let content = doc.q1("#content") else { throw EsjError.parse("文库章节内容缺失") }
+        let length = content.txt().count
+        if length < 20 && content.q("img").isEmpty { throw EsjError.emptyContent }
+        return body
+    }
+
+    func parseExternalChapterHTML(_ html: String, chapter: Chapter, url: String) throws -> ChapterContent {
+        guard let doc = HTMLParsers.parseDocument(html, baseURL: url) else { throw EsjError.parse("章节解析失败") }
+        guard let content = doc.q1("#content") else { throw EsjError.parse("章节内容缺失") }
+        let blocks = ContentParser.parseBlocks(from: content, baseURL: url)
+        if blocks.isEmpty { throw EsjError.emptyContent }
+        return ChapterContent(
+            title: chapter.name,
+            url: url,
+            blocks: blocks,
+            contentHTML: content.htmlT(),
+            previous: nil,
+            next: nil,
+            source: .wenku8
+        )
+    }
+
+    // MARK: - Favorites
+
+    func fetchFavorites(auth: AuthContext, sort: String = "udate", page: Int = 1, forceRefresh: Bool = false) async throws -> (items: [CloudFavorite], totalPages: Int) {
+        let url = EsjzoneURL.favoritePageURL(sort: sort, page: page, domain: auth.domain)
+        let html = try await getPage(auth: auth, url: url, maxAge: PageCacheTTL.accountList, forceRefresh: forceRefresh, kind: .account)
+        return try HTMLParsers.parseFavoritePage(html, url: url)
+    }
+
+    func fetchAllFavorites(auth: AuthContext, forceRefresh: Bool = true) async throws -> [CloudFavorite] {
+        var all: [CloudFavorite] = []
+        var page = 1
+        var totalPages = 1
+        repeat {
+            let result = try await fetchFavorites(auth: auth, sort: "udate", page: page, forceRefresh: forceRefresh && page == 1)
+            all.append(contentsOf: result.items)
+            totalPages = min(max(result.totalPages, 1), 200)
+            page += 1
+        } while page <= totalPages
+        var seen = Set<String>()
+        return all.filter { seen.insert($0.url).inserted }
+    }
+
+    func toggleFavorite(auth: AuthContext, novelURL: String) async -> Bool {
+        let base = EsjzoneURL.baseForSession(auth)
+        let fullURL = EsjzoneURL.resolve(novelURL, base: base)
+        guard !fullURL.isEmpty else { return false }
+        do {
+            let token = try await requestAuthToken(auth: auth, url: fullURL)
+            let endpoint = EsjzoneURL.resolve("/inc/mem_favorite.php", base: base)
+            let body = try await postForm(
+                url: endpoint,
+                form: [],
+                auth: auth,
+                headers: ["Authorization": token, "X-Requested-With": "XMLHttpRequest", "Accept": "application/json, text/javascript, */*; q=0.01"]
+            )
+            let ok = jsonStatus(body) == 200
+            if ok { PageCache.shared.remove(key: pageCacheKey(auth: auth, url: fullURL)) }
+            return ok
+        } catch {
+            return false
+        }
+    }
+
+    // MARK: - Cloud history
+
+    func fetchCloudHistory(auth: AuthContext, forceRefresh: Bool = false) async throws -> [CloudHistory] {
+        let base = EsjzoneURL.baseForSession(auth)
+        let url = EsjzoneURL.resolve("/my/view", base: base)
+        let html = try await getPage(auth: auth, url: url, maxAge: PageCacheTTL.accountList, forceRefresh: forceRefresh, kind: .account)
+        return HTMLParsers.parseHistoryPage(html, baseURL: url)
+    }
+
+    func deleteCloudHistory(auth: AuthContext, vid: String) async -> Bool {
+        guard !vid.isEmpty else { return false }
+        let base = EsjzoneURL.baseForSession(auth)
+        let viewURL = EsjzoneURL.resolve("/my/view", base: base)
+        do {
+            let token = try await requestAuthToken(auth: auth, url: viewURL)
+            let endpoint = EsjzoneURL.resolve("/inc/mem_view_del.php", base: base)
+            let body = try await postForm(
+                url: endpoint,
+                form: [("vid", vid)],
+                auth: auth,
+                headers: ["Authorization": token, "X-Requested-With": "XMLHttpRequest", "Accept": "application/json, text/javascript, */*; q=0.01"]
+            )
+            let ok = jsonStatus(body) == 200
+            if ok { PageCache.shared.remove(key: pageCacheKey(auth: auth, url: viewURL)) }
+            return ok
+        } catch {
+            return false
+        }
+    }
+
+    // MARK: - Profile / comments / messages
+
+    func fetchProfile(auth: AuthContext, forceRefresh: Bool = false) async throws -> UserProfile {
+        let base = EsjzoneURL.baseForSession(auth)
+        let url = EsjzoneURL.resolve("/my/profile", base: base)
+        let html = try await getPage(auth: auth, url: url, maxAge: PageCacheTTL.profile, forceRefresh: forceRefresh, kind: .account)
+        return HTMLParsers.parseProfile(html, baseURL: url)
+    }
+
+    func fetchComments(auth: AuthContext, pageURL: String, forceRefresh: Bool = false) async throws -> [Comment] {
+        let base = EsjzoneURL.baseForSession(auth)
+        let resolved = EsjzoneURL.resolve(pageURL, base: base)
+        guard !resolved.isEmpty else { throw EsjError.invalidURL }
+        let kind: PageKind = resolved.lowercased().contains("/forum/") ? .chapter : .detail
+        let html = try await getPage(auth: auth, url: resolved, maxAge: PageCacheTTL.detail, forceRefresh: forceRefresh, kind: kind)
+        guard let doc = HTMLParsers.parseDocument(html, baseURL: resolved) else { return [] }
+        return HTMLParsers.parseComments(doc, baseURL: resolved)
+    }
+
+    func fetchSystemMessages(auth: AuthContext, forceRefresh: Bool = false) async throws -> [SystemMessage] {
+        let base = EsjzoneURL.baseForSession(auth)
+        let url = EsjzoneURL.resolve("/my/sys", base: base)
+        let html = try await getPage(auth: auth, url: url, maxAge: PageCacheTTL.accountList, forceRefresh: forceRefresh, kind: .account)
+        return HTMLParsers.parseSystemMessages(html, baseURL: url)
+    }
+}
+
+private extension String {
+    var nonEmpty: String? {
+        let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+}

@@ -1,0 +1,104 @@
+name: iOS Build
+
+on:
+  push:
+    branches: [ master, main ]
+    tags: [ 'v*' ]
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-build.yml'
+  pull_request:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build unsigned IPA
+    runs-on: xcode-27
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          set -e
+          echo "Installed Xcode:"
+          ls -d /Applications/Xcode*.app || true
+          XCODE_PATH=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
+          echo "Using $XCODE_PATH"
+          sudo xcode-select -s "$XCODE_PATH/Contents/Developer"
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos || true
+
+      - name: Resolve Swift packages
+        working-directory: ios
+        run: |
+          xcodebuild -resolvePackageDependencies -project Esjzone.xcodeproj -scheme Esjzone
+
+      - name: Build (unsigned)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Esjzone.xcodeproj \
+            -scheme Esjzone \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            DEVELOPMENT_TEAM="" \
+            build 2>&1 | tee build.log
+
+      - name: Package unsigned IPA
+        run: |
+          set -e
+          APP_PATH="ios/build/Build/Products/Release-iphoneos/Esjzone.app"
+          test -d "$APP_PATH"
+          rm -rf Payload Esjzone-unsigned.ipa Esjzone-app.zip
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry Esjzone-unsigned.ipa Payload
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" Esjzone-app.zip
+          ls -lh Esjzone-unsigned.ipa Esjzone-app.zip
+          shasum -a 256 Esjzone-unsigned.ipa | tee Esjzone-unsigned.ipa.sha256
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: ios/build.log
+          retention-days: 7
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Esjzone-unsigned-ipa
+          path: |
+            Esjzone-unsigned.ipa
+            Esjzone-unsigned.ipa.sha256
+            Esjzone-app.zip
+          retention-days: 30
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            Esjzone-unsigned.ipa
+            Esjzone-unsigned.ipa.sha256
+            Esjzone-app.zip
+          generate_release_notes: true

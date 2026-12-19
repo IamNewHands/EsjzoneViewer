@@ -1,0 +1,744 @@
+import SwiftUI
+import Observation
+
+@MainActor
+@Observable
+final class ReaderModel {
+    let novelName: String
+    let novelUrl: String
+    let coverUrl: String
+    let isAdult: Bool?
+
+    var chapters: [Chapter]
+    var chapter: Chapter
+    var content: ChapterContent?
+    var isLoading = true
+    var error: String?
+    var passwordRequired = false
+    var passwordError: String?
+    var isUnlocking = false
+    var webVerifyURL: String?
+
+    var chapterIndex: Int = -1
+    var progress: Double = 0
+    var blockIndex: Int = 0
+    var pendingScrollBlock: Int? = nil
+
+    var showControls = true
+    var showTOC = false
+    var showSettings = false
+    var showBookmarks = false
+
+    @ObservationIgnored private var loadToken = UUID()
+    @ObservationIgnored private var sessionStart: Date?
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var chaptersTask: Task<Void, Never>?
+
+    init(route: ReaderRoute) {
+        novelName = route.novelName
+        novelUrl = route.novelUrl
+        coverUrl = route.coverUrl
+        isAdult = route.isAdult
+        chapters = route.chapters
+        chapter = route.chapter
+        progress = route.initialProgress
+        blockIndex = route.initialBlockIndex
+        pendingScrollBlock = route.initialBlockIndex > 0 ? route.initialBlockIndex : nil
+        if let index = route.chapters.firstIndex(where: { $0.url == route.chapter.url }) {
+            chapterIndex = index
+        }
+    }
+
+    // MARK: - Derived
+
+    func sameChapter(_ a: String, _ b: String) -> Bool {
+        if a == b { return true }
+        return EsjzoneURL.canonicalCacheURL(a) == EsjzoneURL.canonicalCacheURL(b)
+    }
+
+    var resolvedChapterIndex: Int {
+        if chapterIndex >= 0 && chapterIndex < chapters.count {
+            return chapterIndex
+        }
+        if let index = chapters.firstIndex(where: { sameChapter($0.url, chapter.url) }) {
+            return index
+        }
+        return 0
+    }
+
+    var previousChapter: Chapter? {
+        if !chapters.isEmpty {
+            let index = resolvedChapterIndex
+            if index > 0 { return chapters[index - 1] }
+        }
+        return content?.previous
+    }
+
+    var nextChapter: Chapter? {
+        if !chapters.isEmpty {
+            let index = resolvedChapterIndex
+            if index + 1 < chapters.count { return chapters[index + 1] }
+        }
+        return content?.next
+    }
+
+    // MARK: - Loading
+
+    func load(store: AppStore, force: Bool = false) async {
+        let token = UUID()
+        loadToken = token
+        isLoading = true
+        error = nil
+        passwordRequired = false
+        passwordError = nil
+        content = nil
+        webVerifyURL = nil
+        saveElapsed(store: store)
+        do {
+            let result = try await EsjzoneClient.shared.getChapter(auth: store.auth, chapter: chapter, novelUrl: novelUrl, forceRefresh: force)
+            guard loadToken == token else { return }
+            applyContent(result, store: store)
+        } catch let esjError as EsjError {
+            guard loadToken == token else { return }
+            switch esjError {
+            case .passwordRequired:
+                passwordRequired = true
+                isLoading = false
+            case .challenge(let url):
+                webVerifyURL = url
+                isLoading = false
+                error = nil
+            default:
+                error = esjError.localizedDescription
+                isLoading = false
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard loadToken == token else { return }
+            self.error = error.localizedDescription
+            isLoading = false
+        }
+    }
+
+    private func applyContent(_ result: ChapterContent, store: AppStore) {
+        content = result
+        isLoading = false
+        error = nil
+        passwordRequired = false
+        webVerifyURL = nil
+        if let index = chapters.firstIndex(where: { sameChapter($0.url, result.url) || sameChapter($0.url, chapter.url) }) {
+            chapterIndex = index
+            chapter = chapters[index]
+        }
+        if chapters.isEmpty {
+            ensureChapters(store: store)
+        }
+        let target: Int
+        if let pending = pendingScrollBlock {
+            target = pending
+        } else if progress > 0 {
+            target = Int(progress * Double(max(result.blocks.count - 1, 0)))
+        } else {
+            target = 0
+        }
+        pendingScrollBlock = target
+        blockIndex = target
+        sessionStart = Date()
+        store.recordReading(
+            novelName: novelName,
+            novelUrl: novelUrl,
+            coverUrl: coverUrl,
+            chapter: chapter,
+            chapterIndex: resolvedChapterIndex,
+            totalChapters: chapters.count,
+            progress: progress,
+            blockIndex: blockIndex,
+            excerpt: result.excerpt,
+            isAdult: isAdult
+        )
+    }
+
+    private func ensureChapters(store: AppStore) {
+        guard chapters.isEmpty, chaptersTask == nil else { return }
+        chaptersTask = Task { [weak self] in
+            guard let self = self else { return }
+            if let detail = try? await EsjzoneClient.shared.fetchNovelDetail(auth: store.auth, url: self.novelUrl, name: self.novelName),
+               !detail.orderedChapters.isEmpty {
+                self.chapters = detail.orderedChapters
+                if let index = self.chapters.firstIndex(where: { self.sameChapter($0.url, self.chapter.url) }) {
+                    self.chapterIndex = index
+                }
+                store.refreshShelfMetadata(from: detail)
+            }
+            self.chaptersTask = nil
+        }
+    }
+
+    func consumeScrollTarget() -> Int? {
+        let value = pendingScrollBlock
+        pendingScrollBlock = nil
+        return value
+    }
+
+    // MARK: - Navigation
+
+    func open(_ newChapter: Chapter, store: AppStore, progress: Double = 0, blockIndex: Int = 0) {
+        saveElapsed(store: store)
+        saveProgress(store: store)
+        chapter = newChapter
+        self.progress = progress
+        self.blockIndex = blockIndex
+        pendingScrollBlock = blockIndex > 0 ? blockIndex : nil
+        if let index = chapters.firstIndex(where: { sameChapter($0.url, newChapter.url) }) {
+            chapterIndex = index
+        }
+        Task { await load(store: store) }
+    }
+
+    func openPrevious(store: AppStore) {
+        guard let previous = previousChapter else { return }
+        open(previous, store: store)
+    }
+
+    func openNext(store: AppStore) {
+        guard let next = nextChapter else { return }
+        open(next, store: store)
+    }
+
+    // MARK: - Password / web verify
+
+    func unlock(password: String, store: AppStore) async {
+        guard !isUnlocking else { return }
+        isUnlocking = true
+        passwordError = nil
+        do {
+            let result = try await EsjzoneClient.shared.unlockChapter(auth: store.auth, chapter: chapter, password: password)
+            isUnlocking = false
+            applyContent(result, store: store)
+        } catch let esjError as EsjError {
+            isUnlocking = false
+            if case .passwordRejected(let message) = esjError {
+                passwordError = message
+            } else {
+                passwordError = esjError.localizedDescription
+            }
+        } catch {
+            isUnlocking = false
+            passwordError = error.localizedDescription
+        }
+    }
+
+    func handleExternalHTML(_ html: String, store: AppStore) {
+        let base = EsjzoneURL.baseForSession(store.auth)
+        let target = EsjzoneURL.resolve(chapter.url, base: base)
+        do {
+            let parsed = try EsjzoneClient.shared.parseExternalChapterHTML(html, chapter: chapter, url: target)
+            webVerifyURL = nil
+            applyContent(parsed, store: store)
+        } catch {
+            webVerifyURL = nil
+            self.error = (error as? EsjError)?.localizedDescription ?? error.localizedDescription
+            isLoading = false
+        }
+    }
+
+    // MARK: - Progress / persistence
+
+    func updateProgress(_ value: Double, store: AppStore) {
+        let clamped = min(max(value, 0), 1)
+        progress = clamped
+        let count = content?.blocks.count ?? 1
+        blockIndex = Int(clamped * Double(max(count - 1, 0)))
+        scheduleSave(store: store)
+    }
+
+    private func scheduleSave(store: AppStore) {
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard !Task.isCancelled, let self = self else { return }
+            self.saveProgress(store: store)
+        }
+    }
+
+    func saveProgress(store: AppStore) {
+        guard let content = content else { return }
+        store.recordReading(
+            novelName: novelName,
+            novelUrl: novelUrl,
+            coverUrl: coverUrl,
+            chapter: chapter,
+            chapterIndex: resolvedChapterIndex,
+            totalChapters: chapters.count,
+            progress: progress,
+            blockIndex: blockIndex,
+            excerpt: content.excerpt,
+            isAdult: isAdult
+        )
+    }
+
+    func saveElapsed(store: AppStore) {
+        guard let start = sessionStart else { return }
+        let elapsed = Date().timeIntervalSince(start)
+        sessionStart = Date()
+        guard elapsed > 1, let content = content else { return }
+        store.recordReading(
+            novelName: novelName,
+            novelUrl: novelUrl,
+            coverUrl: coverUrl,
+            chapter: chapter,
+            chapterIndex: resolvedChapterIndex,
+            totalChapters: chapters.count,
+            progress: progress,
+            blockIndex: blockIndex,
+            excerpt: content.excerpt,
+            isAdult: isAdult,
+            elapsed: elapsed
+        )
+    }
+
+    @discardableResult
+    func toggleBookmark(store: AppStore) -> Bool {
+        store.toggleBookmark(
+            novelName: novelName,
+            novelUrl: novelUrl,
+            chapter: chapter,
+            excerpt: content?.excerpt ?? "",
+            progress: progress,
+            blockIndex: blockIndex
+        )
+    }
+}
+
+struct ReaderView: View {
+    let route: ReaderRoute
+
+    @Environment(AppStore.self) private var store
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var model: ReaderModel
+    @State private var password = ""
+
+    init(route: ReaderRoute) {
+        self.route = route
+        _model = State(initialValue: ReaderModel(route: route))
+    }
+
+    private var prefs: ReaderPreferences { store.reader }
+    private var theme: ReaderTheme { store.reader.theme }
+    private var background: Color { theme.background(colorScheme) }
+    private var foreground: Color { theme.foreground(colorScheme) }
+    private var secondary: Color { theme.secondary(colorScheme) }
+
+    private var isCurrentBookmarked: Bool {
+        store.bookmarks.contains {
+            model.sameChapter($0.chapterUrl, model.chapter.url) && abs($0.progress - model.progress) < 0.03
+        }
+    }
+
+    var body: some View {
+        @Bindable var model = model
+        ZStack {
+            background.ignoresSafeArea()
+
+            contentLayer
+
+            if prefs.brightness < 1 {
+                Color.black
+                    .opacity((1 - prefs.brightness) * 0.65)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+            }
+            if prefs.eyeProtection {
+                Color(red: 1.0, green: 0.72, blue: 0.35)
+                    .opacity(0.10)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+            }
+
+            if model.showControls {
+                controlsOverlay
+                    .transition(.opacity)
+            }
+        }
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
+        .animation(.snappy(duration: 0.25), value: model.showControls)
+        .sheet(isPresented: $model.showTOC) {
+            ReaderTOCSheet(
+                chapters: model.chapters,
+                currentChapter: model.chapter,
+                isLoading: model.chapters.isEmpty,
+                onSelect: { chapter in
+                    model.showTOC = false
+                    model.open(chapter, store: store)
+                }
+            )
+        }
+        .sheet(isPresented: $model.showSettings) {
+            ReaderSettingsSheet()
+        }
+        .sheet(isPresented: $model.showBookmarks) {
+            ReaderBookmarksSheet(
+                novelUrl: model.novelUrl,
+                onSelect: { bookmark in
+                    model.showBookmarks = false
+                    model.open(
+                        Chapter(name: bookmark.chapterName, url: bookmark.chapterUrl),
+                        store: store,
+                        progress: bookmark.progress,
+                        blockIndex: bookmark.blockIndex
+                    )
+                }
+            )
+        }
+        .sheet(isPresented: Binding(
+            get: { model.webVerifyURL != nil },
+            set: { if !$0 { model.webVerifyURL = nil } }
+        )) {
+            if let urlString = model.webVerifyURL, let url = URL(string: urlString) {
+                WebVerifySheet(
+                    url: url,
+                    onFinish: { html in
+                        model.handleExternalHTML(html, store: store)
+                    },
+                    onCancel: { model.webVerifyURL = nil }
+                )
+            }
+        }
+        .task {
+            if model.content == nil && !model.passwordRequired {
+                await model.load(store: store)
+            }
+        }
+        .onDisappear {
+            model.saveElapsed(store: store)
+            model.saveProgress(store: store)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                model.saveElapsed(store: store)
+                model.saveProgress(store: store)
+            }
+        }
+    }
+
+    // MARK: - Content
+
+    @ViewBuilder
+    private var contentLayer: some View {
+        if model.passwordRequired {
+            passwordView
+        } else if let content = model.content {
+            readerScroll(content)
+        } else if let error = model.error {
+            errorView(error)
+        } else {
+            VStack(spacing: 12) {
+                ProgressView().tint(secondary)
+                Text("正在加载章节…")
+                    .font(.footnote)
+                    .foregroundStyle(secondary)
+            }
+        }
+    }
+
+    private func readerScroll(_ content: ChapterContent) -> some View {
+        GeometryReader { geo in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: prefs.paragraphSpacing) {
+                        if prefs.showChapterName {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(model.chapter.name)
+                                    .font(prefs.font.font(size: prefs.fontSize + 7, weight: .bold))
+                                    .foregroundStyle(foreground)
+                                Text(model.novelName)
+                                    .font(.footnote)
+                                    .foregroundStyle(secondary)
+                            }
+                            .padding(.bottom, 6)
+                        }
+
+                        ForEach(Array(content.blocks.enumerated()), id: \.offset) { index, block in
+                            blockView(block)
+                                .id(index)
+                        }
+
+                        chapterFooter
+                    }
+                    .padding(.horizontal, prefs.horizontalPadding)
+                    .padding(.top, 78)
+                    .padding(.bottom, 132)
+                }
+                .scrollIndicators(.hidden)
+                .onScrollGeometryChange(for: Double.self) { geometry in
+                    let scrollable = max(geometry.contentSize.height - geometry.containerSize.height, 1)
+                    let offset = geometry.contentOffset.y + geometry.contentInsets.top
+                    return min(max(Double(offset / scrollable), 0), 1)
+                } action: { _, newValue in
+                    model.updateProgress(newValue, store: store)
+                }
+                .onChange(of: model.content?.url) { _, _ in
+                    guard let target = model.consumeScrollTarget() else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                        proxy.scrollTo(target, anchor: .top)
+                    }
+                }
+                .simultaneousGesture(
+                    SpatialTapGesture()
+                        .onEnded { value in
+                            let x = value.location.x
+                            if x < geo.size.width * 0.28 {
+                                model.openPrevious(store: store)
+                            } else if x > geo.size.width * 0.72 {
+                                model.openNext(store: store)
+                            } else {
+                                model.showControls.toggle()
+                            }
+                        }
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func blockView(_ block: ReaderBlock) -> some View {
+        switch block.kind {
+        case .paragraph:
+            let context = ReaderStyleContext(
+                preferences: prefs,
+                theme: theme,
+                colorScheme: colorScheme,
+                accent: store.palette.accent
+            )
+            ReaderTextRenderer.makeText(block: block, context: context)
+                .lineSpacing(prefs.lineSpacing)
+                .foregroundColor(foreground)
+                .multilineTextAlignment(ReaderTextRenderer.textAlignment(for: block.alignment))
+                .frame(maxWidth: .infinity, alignment: ReaderTextRenderer.frameAlignment(for: block.alignment))
+                .fixedSize(horizontal: false, vertical: true)
+        case .image:
+            if let urlString = block.image, !urlString.isEmpty, let url = URL(string: urlString) {
+                ReaderBlockImageView(url: url)
+            }
+        case .divider:
+            HStack {
+                Spacer()
+                Image(systemName: "ellipsis")
+                    .foregroundStyle(secondary)
+                Spacer()
+            }
+            .padding(.vertical, 4)
+        case .lineBreak:
+            Spacer().frame(height: 4)
+        }
+    }
+
+    private var chapterFooter: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Divider().overlay(secondary.opacity(0.3))
+            HStack {
+                Spacer()
+                Text("本章完")
+                    .font(.caption)
+                    .foregroundStyle(secondary)
+                Spacer()
+            }
+            HStack(spacing: 12) {
+                if let previous = model.previousChapter {
+                    Button {
+                        model.open(previous, store: store)
+                    } label: {
+                        Label("上一章", systemImage: "chevron.left")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 46)
+                    }
+                    .buttonStyle(.glass)
+                }
+                if let next = model.nextChapter {
+                    Button {
+                        model.open(next, store: store)
+                    } label: {
+                        Label("下一章", systemImage: "chevron.right")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 46)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .tint(store.palette.accent)
+                } else {
+                    Text("已是最后一章")
+                        .font(.caption)
+                        .foregroundStyle(secondary)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+        }
+        .padding(.top, 18)
+    }
+
+    // MARK: - Password / error
+
+    private var passwordView: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "lock.fill")
+                .font(.system(size: 36, weight: .semibold))
+                .foregroundStyle(store.palette.accent)
+            Text("本章节需要密码")
+                .font(.headline)
+                .foregroundStyle(foreground)
+            Text("请输入 ESJ 章节密码后解锁")
+                .font(.footnote)
+                .foregroundStyle(secondary)
+            SecureField("章节密码", text: $password)
+                .textFieldStyle(.plain)
+                .padding(.horizontal, 14)
+                .frame(height: 46)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .frame(maxWidth: 280)
+                .foregroundStyle(foreground)
+            if let error = model.passwordError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+            Button {
+                let value = password
+                password = ""
+                Task { await model.unlock(password: value, store: store) }
+            } label: {
+                HStack(spacing: 8) {
+                    if model.isUnlocking {
+                        ProgressView().controlSize(.small)
+                    }
+                    Text(model.isUnlocking ? "验证中…" : "解锁章节")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .frame(width: 200, height: 44)
+            }
+            .buttonStyle(.glassProminent)
+            .tint(store.palette.accent)
+            .disabled(password.isEmpty || model.isUnlocking)
+        }
+        .padding(24)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .padding(.horizontal, 28)
+    }
+
+    private func errorView(_ message: String) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 34, weight: .light))
+                .foregroundStyle(secondary)
+            Text(message)
+                .font(.subheadline)
+                .foregroundStyle(foreground)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+            HStack(spacing: 12) {
+                Button("重试") {
+                    Task { await model.load(store: store, force: true) }
+                }
+                .buttonStyle(.glassProminent)
+                .tint(store.palette.accent)
+                Button("返回") {
+                    dismiss()
+                }
+                .buttonStyle(.glass)
+            }
+        }
+    }
+
+    // MARK: - Controls
+
+    private var controlsOverlay: some View {
+        VStack(spacing: 0) {
+            topBar
+            Spacer()
+            bottomBar
+        }
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 10) {
+            GlassCircleButton(systemName: "chevron.left") {
+                dismiss()
+            }
+            Spacer()
+            VStack(spacing: 1) {
+                Text(model.novelName)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Text(model.chapter.name)
+                    .font(.footnote.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .frame(maxWidth: 220)
+            .glassEffect(.regular, in: Capsule())
+            Spacer()
+            GlassCircleButton(systemName: "list.bullet") {
+                model.showTOC = true
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 12) {
+                GlassCircleButton(systemName: "backward.end.fill", isEnabled: model.previousChapter != nil) {
+                    model.openPrevious(store: store)
+                }
+                GlassCircleButton(systemName: "forward.end.fill", isEnabled: model.nextChapter != nil) {
+                    model.openNext(store: store)
+                }
+                Spacer()
+                GlassCircleButton(systemName: isCurrentBookmarked ? "bookmark.fill" : "bookmark") {
+                    let added = model.toggleBookmark(store: store)
+                    store.showToast(added ? "已添加书签" : "已移除书签")
+                }
+                NavigationLink(value: AppRoute.comments(pageUrl: model.chapter.url, title: model.chapter.name)) {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                        .font(.system(size: 16, weight: .semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: Circle())
+                .accessibilityLabel("查看评论")
+                GlassCircleButton(systemName: "textformat.size") {
+                    model.showSettings = true
+                }
+            }
+            .padding(.horizontal, 20)
+
+            HStack(spacing: 10) {
+                Text("\(Int(model.progress * 100))%")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(secondary)
+                    .frame(width: 36, alignment: .leading)
+                ProgressView(value: model.progress)
+                    .tint(store.palette.accent)
+                if !model.chapters.isEmpty {
+                    Text("\(model.resolvedChapterIndex + 1)/\(model.chapters.count)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(secondary)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .padding(.horizontal, 16)
+        }
+        .padding(.bottom, 6)
+    }
+}

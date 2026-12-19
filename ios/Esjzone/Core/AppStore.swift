@@ -1,0 +1,470 @@
+import Foundation
+import SwiftUI
+import Observation
+
+@MainActor
+@Observable
+final class AppStore {
+    // MARK: - Session
+
+    var currentDomain: String
+    var email: String?
+    var guestMode: Bool = false
+    var profile: UserProfile?
+
+    // MARK: - Settings
+
+    var themeMode: ThemeMode
+    var palette: Palette
+    var showAdult: Bool
+    var hideHomeRecommendations: Bool
+    var reader: ReaderPreferences
+
+    // MARK: - Local data
+
+    var bookshelf: [BookshelfEntry]
+    var localHistory: [LocalReadingRecord]
+    var bookmarks: [ReaderBookmark]
+    var searchHistory: [String]
+    var readingStats: [String: Double]
+
+    // MARK: - UI
+
+    var selectedTab: AppTab = .home
+    var toast: String?
+    @ObservationIgnored private var toastTask: Task<Void, Never>?
+
+    // MARK: - Init
+
+    init() {
+        let defaults = UserDefaults.standard
+        let storedDomain = defaults.string(forKey: "esj.domain") ?? EsjzoneURL.defaultDomain
+        var domain = EsjzoneURL.domains.contains(storedDomain) ? storedDomain : EsjzoneURL.defaultDomain
+        if !SessionStore.shared.hasCredentials(domain), let other = SessionStore.shared.loggedDomains.first {
+            domain = other
+        }
+        currentDomain = domain
+        email = SessionStore.shared.email(for: domain)
+        themeMode = ThemeMode(rawValue: defaults.string(forKey: "esj.themeMode") ?? "") ?? .system
+        palette = Palette(rawValue: defaults.string(forKey: "esj.palette") ?? "") ?? .crimson
+        showAdult = defaults.object(forKey: "esj.showAdult") as? Bool ?? true
+        hideHomeRecommendations = defaults.object(forKey: "esj.hideHomeRecommendations") as? Bool ?? true
+        if let data = defaults.data(forKey: "esj.reader"), let decoded = try? JSONDecoder().decode(ReaderPreferences.self, from: data) {
+            reader = decoded
+        } else {
+            reader = ReaderPreferences()
+        }
+        bookshelf = LocalStore.load([BookshelfEntry].self, from: "bookshelf.json") ?? []
+        localHistory = LocalStore.load([LocalReadingRecord].self, from: "history.json") ?? []
+        bookmarks = LocalStore.load([ReaderBookmark].self, from: "bookmarks.json") ?? []
+        searchHistory = LocalStore.load([String].self, from: "search.json") ?? []
+        readingStats = LocalStore.load([String: Double].self, from: "stats.json") ?? [:]
+        DownloadManager.shared.load()
+    }
+
+    // MARK: - Computed
+
+    var isLoggedIn: Bool { SessionStore.shared.hasCredentials(currentDomain) }
+    var isGuest: Bool { !isLoggedIn && guestMode }
+    var auth: AuthContext { AuthContext(domain: currentDomain, loggedIn: isLoggedIn, email: email) }
+    var downloads: DownloadManager { DownloadManager.shared }
+
+    var hasAnySession: Bool { SessionStore.shared.hasAnyCredentials() }
+
+    func isLoggedIn(domain: String) -> Bool {
+        SessionStore.shared.hasCredentials(domain)
+    }
+
+    func email(domain: String) -> String? {
+        SessionStore.shared.email(for: domain)
+    }
+
+    // MARK: - Auth actions
+
+    func login(email: String, password: String) async -> LoginOutcome {
+        let result = await EsjzoneClient.shared.loginMirrors(email: email, password: password, preferredDomain: currentDomain)
+        if case .success(let session) = result.outcome {
+            currentDomain = session.domain
+            self.email = session.email
+            guestMode = false
+            profile = nil
+            UserDefaults.standard.set(currentDomain, forKey: "esj.domain")
+        }
+        return result.outcome
+    }
+
+    func logout() async {
+        for domain in SessionStore.shared.loggedDomains {
+            await EsjzoneClient.shared.logout(domain: domain)
+        }
+        SessionStore.shared.clear()
+        email = nil
+        profile = nil
+        guestMode = false
+        showToast("已退出登录")
+    }
+
+    func switchDomain(_ domain: String) {
+        guard EsjzoneURL.domains.contains(domain) else { return }
+        currentDomain = domain
+        email = SessionStore.shared.email(for: domain)
+        profile = nil
+        UserDefaults.standard.set(domain, forKey: "esj.domain")
+        if !isLoggedIn { guestMode = true }
+    }
+
+    func enterGuestMode() {
+        guestMode = true
+    }
+
+    // MARK: - Settings actions
+
+    func setThemeMode(_ mode: ThemeMode) {
+        themeMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: "esj.themeMode")
+    }
+
+    func setPalette(_ value: Palette) {
+        palette = value
+        UserDefaults.standard.set(value.rawValue, forKey: "esj.palette")
+    }
+
+    func setShowAdult(_ value: Bool) {
+        showAdult = value
+        UserDefaults.standard.set(value, forKey: "esj.showAdult")
+    }
+
+    func setHideHomeRecommendations(_ value: Bool) {
+        hideHomeRecommendations = value
+        UserDefaults.standard.set(value, forKey: "esj.hideHomeRecommendations")
+    }
+
+    func updateReader(_ mutate: (inout ReaderPreferences) -> Void) {
+        var copy = reader
+        mutate(&copy)
+        reader = copy
+        if let data = try? JSONEncoder().encode(copy) {
+            UserDefaults.standard.set(data, forKey: "esj.reader")
+        }
+    }
+
+    // MARK: - Toast
+
+    func showToast(_ message: String) {
+        toast = message
+        toastTask?.cancel()
+        toastTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_200_000_000)
+            if Task.isCancelled { return }
+            self?.toast = nil
+        }
+    }
+
+    // MARK: - Bookshelf
+
+    func isInBookshelf(_ url: String) -> Bool {
+        bookshelf.contains { $0.url == url }
+    }
+
+    private func saveBookshelf() {
+        LocalStore.save(bookshelf, to: "bookshelf.json")
+    }
+
+    @discardableResult
+    func toggleShelf(
+        title: String,
+        url: String,
+        coverUrl: String = "",
+        author: String? = nil,
+        latestTitle: String? = nil,
+        latestUrl: String? = nil,
+        isAdult: Bool? = nil
+    ) async -> Bool {
+        if let index = bookshelf.firstIndex(where: { $0.url == url }) {
+            bookshelf.remove(at: index)
+            saveBookshelf()
+            if isLoggedIn {
+                let ok = await EsjzoneClient.shared.toggleFavorite(auth: auth, novelURL: url)
+                if !ok { showToast("已从书架移除（云端同步失败）") }
+            }
+            return false
+        } else {
+            var entry = BookshelfEntry(
+                title: title,
+                url: url,
+                coverUrl: coverUrl,
+                author: author,
+                latestTitle: latestTitle,
+                latestUrl: latestUrl,
+                addedAt: Date(),
+                updatedAt: Date(),
+                isAdult: isAdult
+            )
+            entry.pendingSync = false
+            bookshelf.insert(entry, at: 0)
+            saveBookshelf()
+            if isLoggedIn {
+                let ok = await EsjzoneClient.shared.toggleFavorite(auth: auth, novelURL: url)
+                if !ok {
+                    if let index = bookshelf.firstIndex(where: { $0.url == url }) {
+                        bookshelf[index].pendingSync = true
+                        saveBookshelf()
+                    }
+                    showToast("已加入书架（云端同步失败，稍后重试）")
+                }
+            }
+            return true
+        }
+    }
+
+    func removeFromShelf(url: String) async {
+        guard let index = bookshelf.firstIndex(where: { $0.url == url }) else { return }
+        bookshelf.remove(at: index)
+        saveBookshelf()
+        if isLoggedIn {
+            let ok = await EsjzoneClient.shared.toggleFavorite(auth: auth, novelURL: url)
+            if !ok { showToast("云端移除失败，请稍后重试") }
+        }
+    }
+
+    func syncBookshelfFromCloud(force: Bool = true) async throws {
+        guard isLoggedIn else { throw EsjError.notLoggedIn }
+        let cloud = try await EsjzoneClient.shared.fetchAllFavorites(auth: auth, forceRefresh: force)
+        var changed = false
+        for favorite in cloud {
+            if let index = bookshelf.firstIndex(where: { $0.url == favorite.url }) {
+                var entry = bookshelf[index]
+                if let latest = favorite.latestTitle, !latest.isEmpty, entry.latestTitle != latest {
+                    entry.latestTitle = latest
+                    entry.updatedAt = Date()
+                    changed = true
+                }
+                if let latestURL = favorite.latestUrl, !latestURL.isEmpty, entry.latestUrl != latestURL {
+                    entry.latestUrl = latestURL
+                    changed = true
+                }
+                if entry.pendingSync {
+                    entry.pendingSync = false
+                    changed = true
+                }
+                bookshelf[index] = entry
+            } else {
+                let entry = BookshelfEntry(
+                    title: favorite.title,
+                    url: favorite.url,
+                    latestTitle: favorite.latestTitle,
+                    latestUrl: favorite.latestUrl,
+                    addedAt: Date(),
+                    updatedAt: Date()
+                )
+                bookshelf.insert(entry, at: 0)
+                changed = true
+            }
+        }
+        if changed { saveBookshelf() }
+    }
+
+    func refreshShelfMetadata(from detail: NovelDetail) {
+        guard let index = bookshelf.firstIndex(where: { $0.url == detail.url }) else { return }
+        var entry = bookshelf[index]
+        var changed = false
+        if entry.coverUrl.isEmpty, !detail.coverUrl.isEmpty {
+            entry.coverUrl = detail.coverUrl
+            changed = true
+        }
+        if (entry.author ?? "").isEmpty, !detail.author.isEmpty {
+            entry.author = detail.author
+            changed = true
+        }
+        if let last = detail.orderedChapters.last, entry.latestTitle != last.name {
+            entry.latestTitle = last.name
+            entry.latestUrl = last.url
+            entry.updatedAt = Date()
+            changed = true
+        }
+        if entry.isAdult != detail.isAdult {
+            entry.isAdult = detail.isAdult
+            changed = true
+        }
+        if changed {
+            bookshelf[index] = entry
+            saveBookshelf()
+        }
+    }
+
+    // MARK: - Reading history
+
+    private func saveHistory() {
+        LocalStore.save(localHistory, to: "history.json")
+    }
+
+    func historyRecord(for novelUrl: String) -> LocalReadingRecord? {
+        localHistory.first { $0.novelUrl == novelUrl }
+    }
+
+    func recordReading(
+        novelName: String,
+        novelUrl: String,
+        coverUrl: String,
+        chapter: Chapter,
+        chapterIndex: Int,
+        totalChapters: Int,
+        progress: Double,
+        blockIndex: Int,
+        excerpt: String,
+        isAdult: Bool?,
+        elapsed: TimeInterval = 0
+    ) {
+        guard !novelUrl.isEmpty else { return }
+        let existing = localHistory.first { $0.novelUrl == novelUrl }
+        let bookProgress: Double
+        if totalChapters > 0 {
+            bookProgress = min(1, (Double(chapterIndex) + progress) / Double(totalChapters))
+        } else {
+            bookProgress = progress
+        }
+        let record = LocalReadingRecord(
+            novelName: novelName,
+            novelUrl: novelUrl,
+            coverUrl: coverUrl.isEmpty ? (existing?.coverUrl ?? "") : coverUrl,
+            chapterName: chapter.name,
+            chapterUrl: chapter.url,
+            chapterIndex: chapterIndex,
+            totalChapters: totalChapters,
+            chapterProgress: progress,
+            bookProgress: bookProgress,
+            blockIndex: blockIndex,
+            excerpt: excerpt.isEmpty ? existing?.excerpt : excerpt,
+            lastReadAt: Date(),
+            duration: (existing?.duration ?? 0) + elapsed,
+            isAdult: isAdult ?? existing?.isAdult
+        )
+        localHistory.removeAll { $0.novelUrl == novelUrl }
+        localHistory.insert(record, at: 0)
+        if localHistory.count > 300 {
+            localHistory = Array(localHistory.prefix(300))
+        }
+        saveHistory()
+
+        if let index = bookshelf.firstIndex(where: { $0.url == novelUrl }) {
+            bookshelf[index].lastReadAt = record.lastReadAt
+            saveBookshelf()
+        }
+        if elapsed > 1 {
+            addReadingTime(elapsed)
+        }
+    }
+
+    func removeLocalHistory(novelUrl: String) {
+        localHistory.removeAll { $0.novelUrl == novelUrl }
+        saveHistory()
+    }
+
+    func clearLocalHistory() {
+        localHistory.removeAll()
+        saveHistory()
+    }
+
+    // MARK: - Reading stats
+
+    static let dayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        return formatter
+    }()
+
+    func addReadingTime(_ seconds: TimeInterval) {
+        guard seconds > 1 else { return }
+        let key = Self.dayFormatter.string(from: Date())
+        readingStats[key, default: 0] += seconds
+        LocalStore.save(readingStats, to: "stats.json")
+    }
+
+    var totalReadingSeconds: TimeInterval {
+        readingStats.values.reduce(0, +)
+    }
+
+    var readingDays: Int {
+        readingStats.values.filter { $0 > 30 }.count
+    }
+
+    // MARK: - Bookmarks
+
+    private func saveBookmarks() {
+        LocalStore.save(bookmarks, to: "bookmarks.json")
+    }
+
+    @discardableResult
+    func toggleBookmark(
+        novelName: String,
+        novelUrl: String,
+        chapter: Chapter,
+        excerpt: String,
+        progress: Double,
+        blockIndex: Int
+    ) -> Bool {
+        if let index = bookmarks.firstIndex(where: { $0.chapterUrl == chapter.url && abs($0.progress - progress) < 0.03 }) {
+            bookmarks.remove(at: index)
+            saveBookmarks()
+            return false
+        }
+        let bookmark = ReaderBookmark(
+            chapterUrl: chapter.url,
+            chapterName: chapter.name,
+            novelName: novelName,
+            novelUrl: novelUrl,
+            excerpt: excerpt,
+            progress: progress,
+            blockIndex: blockIndex
+        )
+        bookmarks.insert(bookmark, at: 0)
+        saveBookmarks()
+        return true
+    }
+
+    func removeBookmark(id: String) {
+        bookmarks.removeAll { $0.id == id }
+        saveBookmarks()
+    }
+
+    func bookmarks(for novelUrl: String) -> [ReaderBookmark] {
+        bookmarks.filter { $0.novelUrl == novelUrl }
+    }
+
+    // MARK: - Search history
+
+    func addSearchHistory(_ keyword: String) {
+        let value = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return }
+        searchHistory.removeAll { $0 == value }
+        searchHistory.insert(value, at: 0)
+        if searchHistory.count > 20 { searchHistory = Array(searchHistory.prefix(20)) }
+        LocalStore.save(searchHistory, to: "search.json")
+    }
+
+    func removeSearchHistory(_ keyword: String) {
+        searchHistory.removeAll { $0 == keyword }
+        LocalStore.save(searchHistory, to: "search.json")
+    }
+
+    func clearSearchHistory() {
+        searchHistory.removeAll()
+        LocalStore.save(searchHistory, to: "search.json")
+    }
+
+    // MARK: - Cache
+
+    func clearCache() {
+        PageCache.shared.clear()
+        URLCache.shared.removeAllCachedResponses()
+    }
+
+    func cacheSizeBytes() -> Int64 {
+        PageCache.shared.sizeBytes() + Int64(URLCache.shared.currentDiskUsage) + Int64(URLCache.shared.currentMemoryUsage)
+    }
+
+    func formattedBytes(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+}

@@ -1,0 +1,113 @@
+import Foundation
+import CryptoKit
+
+enum PageCacheTTL {
+    static let home: TimeInterval = 10 * 60
+    static let weeklyUpdate: TimeInterval = 30 * 60
+    static let detail: TimeInterval = 10 * 60
+    static let chapter: TimeInterval = 30 * 24 * 60 * 60
+    static let list: TimeInterval = 5 * 60
+    static let search: TimeInterval = 5 * 60
+    static let profile: TimeInterval = 2 * 60
+    static let accountList: TimeInterval = 60
+    static let weeklyPopular: TimeInterval = 60 * 60
+}
+
+private final class CacheBox: NSObject {
+    let entry: PageCache.Entry
+    init(_ entry: PageCache.Entry) { self.entry = entry }
+}
+
+final class PageCache: @unchecked Sendable {
+    struct Entry: Codable {
+        var body: String
+        var fetchedAt: Date
+    }
+
+    static let shared = PageCache()
+
+    private let memory = NSCache<NSString, CacheBox>()
+    private let lock = NSLock()
+    private let directory: URL
+
+    private init() {
+        memory.countLimit = 60
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        directory = caches.appendingPathComponent("Esjzone/PageCache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    private func fileName(for key: String) -> String {
+        let digest = SHA256.hash(data: Data(key.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func fileURL(for key: String) -> URL {
+        directory.appendingPathComponent(fileName(for: key) + ".json")
+    }
+
+    private func readEntry(key: String) -> Entry? {
+        let nsKey = key as NSString
+        lock.lock()
+        if let cached = memory.object(forKey: nsKey) {
+            lock.unlock()
+            return cached.entry
+        }
+        lock.unlock()
+        let url = fileURL(for: key)
+        guard let data = try? Data(contentsOf: url),
+              let entry = try? JSONDecoder().decode(Entry.self, from: data) else { return nil }
+        lock.lock()
+        memory.setObject(CacheBox(entry), forKey: nsKey)
+        lock.unlock()
+        return entry
+    }
+
+    func read(key: String, maxAge: TimeInterval) -> String? {
+        guard let entry = readEntry(key: key) else { return nil }
+        return Date().timeIntervalSince(entry.fetchedAt) <= maxAge ? entry.body : nil
+    }
+
+    func readStale(key: String) -> String? {
+        readEntry(key: key)?.body
+    }
+
+    func write(key: String, body: String) {
+        let entry = Entry(body: body, fetchedAt: Date())
+        lock.lock()
+        memory.setObject(CacheBox(entry), forKey: key as NSString)
+        lock.unlock()
+        guard let data = try? JSONEncoder().encode(entry) else { return }
+        let url = fileURL(for: key)
+        try? data.write(to: url, options: .atomic)
+    }
+
+    func remove(key: String) {
+        lock.lock()
+        memory.removeObject(forKey: key as NSString)
+        lock.unlock()
+        try? FileManager.default.removeItem(at: fileURL(for: key))
+    }
+
+    func clear() {
+        lock.lock()
+        memory.removeAllObjects()
+        lock.unlock()
+        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
+        for file in files {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    func sizeBytes() -> Int64 {
+        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
+        var total: Int64 = 0
+        for file in files {
+            if let values = try? file.resourceValues(forKeys: [.fileSizeKey]), let size = values.fileSize {
+                total += Int64(size)
+            }
+        }
+        return total
+    }
+}

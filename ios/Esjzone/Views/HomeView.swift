@@ -1,0 +1,375 @@
+import SwiftUI
+import Observation
+
+@MainActor
+@Observable
+final class HomeModel {
+    var data: HomeData?
+    var isLoading = false
+    var error: String?
+    var enrichedURLs = Set<String>()
+
+    func load(store: AppStore, force: Bool = false) async {
+        if isLoading { return }
+        if data == nil { isLoading = true }
+        error = nil
+        do {
+            let loaded = try await EsjzoneClient.shared.fetchHome(auth: store.auth, forceRefresh: force)
+            data = loaded
+            await enrichCarousel(store: store)
+        } catch {
+            if data == nil {
+                self.error = (error as? EsjError)?.localizedDescription ?? error.localizedDescription
+            }
+        }
+        isLoading = false
+    }
+
+    private func enrichCarousel(store: AppStore) async {
+        guard let current = data else { return }
+        let targets = current.weeklyPopular.prefix(5).filter { !$0.enriched && !enrichedURLs.contains($0.url) }
+        if targets.isEmpty { return }
+        for item in targets {
+            enrichedURLs.insert(item.url)
+        }
+        for item in targets {
+            guard let enriched = await EsjzoneClient.shared.enrichWeeklyPopular(auth: store.auth, item: item) else { continue }
+            guard var latest = self.data, let index = latest.weeklyPopular.firstIndex(where: { $0.url == item.url }) else { continue }
+            latest.weeklyPopular[index] = enriched
+            self.data = latest
+        }
+    }
+}
+
+struct HomeView: View {
+    @Environment(AppStore.self) private var store
+    @State private var model = HomeModel()
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 24) {
+                    if let data = model.data {
+                        if !data.weeklyPopular.isEmpty {
+                            WeeklyPopularCarousel(items: data.weeklyPopular)
+                        }
+                        if !data.weeklyUpdates.isEmpty {
+                            WeeklyUpdatesSection(days: data.weeklyUpdates)
+                        }
+                        if !data.recentlyUpdateTranslated.isEmpty {
+                            NovelShelfSection(
+                                title: "最新更新 · 翻译小说",
+                                cards: data.recentlyUpdateTranslated,
+                                seeAll: .list(category: 1, sort: 1, title: "日轻 · 最近更新")
+                            )
+                        }
+                        if !data.recentlyUpdateOriginal.isEmpty {
+                            NovelShelfSection(
+                                title: "最新更新 · 原创小说",
+                                cards: data.recentlyUpdateOriginal,
+                                seeAll: .list(category: 2, sort: 1, title: "原创 · 最近更新")
+                            )
+                        }
+                        if !store.hideHomeRecommendations, !data.recommendation.isEmpty {
+                            NovelShelfSection(
+                                title: "编辑推荐",
+                                cards: data.recommendation,
+                                seeAll: .list(category: 0, sort: 3, title: "全部 · 最高评分")
+                            )
+                        }
+                        if store.showAdult {
+                            if !data.recentlyUpdateTranslatedR18.isEmpty {
+                                NovelShelfSection(
+                                    title: "最新更新 · 翻译 R18",
+                                    cards: data.recentlyUpdateTranslatedR18,
+                                    seeAll: .list(category: 1, sort: 1, title: "日轻 · 最近更新")
+                                )
+                            }
+                            if !data.recentlyUpdateOriginalR18.isEmpty {
+                                NovelShelfSection(
+                                    title: "最新更新 · 原创 R18",
+                                    cards: data.recentlyUpdateOriginalR18,
+                                    seeAll: .list(category: 2, sort: 1, title: "原创 · 最近更新")
+                                )
+                            }
+                        }
+                    } else if model.isLoading {
+                        HomeSkeleton()
+                    } else if let error = model.error {
+                        ErrorRetryView(message: error) {
+                            Task { await model.load(store: store, force: true) }
+                        }
+                    }
+                }
+                .padding(.top, 8)
+                .padding(.bottom, 28)
+            }
+            .background(HomeBackground())
+            .navigationTitle("Esjzone")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    NavigationLink(value: AppRoute.list(category: 0, sort: 1, title: "全部小说")) {
+                        Image(systemName: "square.grid.2x2")
+                    }
+                    .accessibilityLabel("分类列表")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink(value: AppRoute.search) {
+                        Image(systemName: "magnifyingglass")
+                    }
+                    .accessibilityLabel("搜索")
+                }
+            }
+            .navigationDestination(for: AppRoute.self) { route in
+                RouteDestinationView(route: route)
+            }
+            .refreshable {
+                await model.load(store: store, force: true)
+            }
+            .task {
+                if model.data == nil {
+                    await model.load(store: store)
+                }
+            }
+        }
+    }
+}
+
+struct HomeBackground: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        ZStack {
+            Color(.systemGroupedBackground)
+            LinearGradient(
+                colors: [store.palette.accent.opacity(0.10), .clear],
+                startPoint: .top,
+                endPoint: .center
+            )
+        }
+        .ignoresSafeArea()
+    }
+}
+
+struct WeeklyPopularCarousel: View {
+    let items: [WeeklyPopular]
+    @Environment(AppStore.self) private var store
+    @State private var selection = 0
+
+    var body: some View {
+        VStack(spacing: 10) {
+            TabView(selection: $selection) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                    NavigationLink(value: AppRoute.novel(url: item.url, name: item.name)) {
+                        card(item)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.plain)
+                    .tag(index)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .frame(height: 208)
+
+            HStack(spacing: 6) {
+                ForEach(items.indices, id: \.self) { index in
+                    Capsule()
+                        .fill(index == selection ? store.palette.accent : Color.primary.opacity(0.18))
+                        .frame(width: index == selection ? 18 : 6, height: 6)
+                        .animation(.spring(duration: 0.3), value: selection)
+                }
+            }
+        }
+    }
+
+    private func card(_ item: WeeklyPopular) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            CoverImage(url: item.coverUrl, width: 104, height: 156, cornerRadius: 14)
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    Text("#\(item.rank)")
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(store.palette.accent.opacity(0.16), in: Capsule())
+                        .foregroundStyle(store.palette.accent)
+                    if item.isAdult {
+                        Text("R18")
+                            .font(.system(size: 9, weight: .bold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Color.red.opacity(0.14), in: Capsule())
+                            .foregroundStyle(.red)
+                    }
+                    Spacer(minLength: 0)
+                }
+                Text(item.name)
+                    .font(.headline)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .foregroundStyle(.primary)
+                if let author = item.author, !author.isEmpty {
+                    Label(author, systemImage: "person")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                if !item.descriptionPreview.isEmpty {
+                    Text(item.descriptionPreview)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 0)
+                HStack(spacing: 10) {
+                    Label(formatCount(item.weeklyViews), systemImage: "flame.fill")
+                    if item.views > 0 {
+                        Label(formatCount(item.views), systemImage: "eye.fill")
+                    }
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, minHeight: 164, alignment: .topLeading)
+        .glassEffect(.regular.tint(store.palette.accent.opacity(0.16)), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+    }
+}
+
+struct WeeklyUpdatesSection: View {
+    let days: [WeeklyUpdateDay]
+    @Environment(AppStore.self) private var store
+    @State private var selectedDate: String = ""
+
+    private var selectedDay: WeeklyUpdateDay? {
+        days.first(where: { $0.date == selectedDate }) ?? days.first
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader("一周更新")
+                .padding(.horizontal, 16)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(days) { day in
+                        let active = day.date == (selectedDay?.date ?? "")
+                        Button {
+                            withAnimation(.snappy) { selectedDate = day.date }
+                        } label: {
+                            VStack(spacing: 2) {
+                                Text(shortDate(day.date))
+                                    .font(.caption.weight(.semibold))
+                                Text("\(day.novels.count) 本")
+                                    .font(.system(size: 9))
+                                    .opacity(0.75)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(active ? store.palette.accent : Color.primary.opacity(0.06), in: Capsule())
+                            .foregroundStyle(active ? Color.white : Color.primary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+            if let day = selectedDay, !day.novels.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(day.novels) { card in
+                        NavigationLink(value: AppRoute.novel(url: card.url, name: card.name)) {
+                            NovelListRow(card: card)
+                        }
+                        .buttonStyle(.plain)
+                        if card.id != day.novels.last?.id {
+                            Divider().padding(.leading, 76)
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .padding(.horizontal, 16)
+            }
+        }
+    }
+
+    private func shortDate(_ date: String) -> String {
+        let parts = date.split(separator: "-")
+        if parts.count == 3 { return "\(parts[1])/\(parts[2])" }
+        return date
+    }
+}
+
+struct NovelShelfSection: View {
+    let title: String
+    let cards: [NovelCard]
+    var seeAll: AppRoute? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(title) {
+                if let seeAll = seeAll {
+                    NavigationLink(value: seeAll) {
+                        HStack(spacing: 2) {
+                            Text("查看全部")
+                            Image(systemName: "chevron.right").font(.caption2)
+                        }
+                        .font(.subheadline.weight(.medium))
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 14) {
+                    ForEach(cards) { card in
+                        NavigationLink(value: AppRoute.novel(url: card.url, name: card.name)) {
+                            NovelGridCard(card: card, width: 112)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 2)
+            }
+        }
+    }
+}
+
+struct HomeSkeleton: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .fill(Color.primary.opacity(0.08))
+                .frame(height: 200)
+                .padding(.horizontal, 16)
+            ForEach(0..<3, id: \.self) { _ in
+                VStack(alignment: .leading, spacing: 12) {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.primary.opacity(0.08))
+                        .frame(width: 140, height: 22)
+                        .padding(.horizontal, 16)
+                    HStack(spacing: 14) {
+                        ForEach(0..<3, id: \.self) { _ in
+                            VStack(spacing: 8) {
+                                RoundedRectangle(cornerRadius: 12)
+                                    .fill(Color.primary.opacity(0.08))
+                                    .frame(width: 112, height: 159)
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(Color.primary.opacity(0.08))
+                                    .frame(width: 96, height: 12)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                }
+            }
+        }
+        .redacted(reason: .placeholder)
+    }
+}
