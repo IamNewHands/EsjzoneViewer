@@ -4,11 +4,12 @@ struct ReaderSettingsSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
+    @State private var detent: PresentationDetent = .medium
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
+                VStack(alignment: .leading, spacing: 18) {
                     themeSection
                     fontSection
                     sliderSection
@@ -17,9 +18,10 @@ struct ReaderSettingsSheet: View {
                     resetButton
                 }
                 .padding(16)
-                .padding(.bottom, 24)
+                .padding(.bottom, 16)
             }
-            .background(Color(.systemGroupedBackground).ignoresSafeArea())
+            .scrollContentBackground(.hidden)
+            .background(Color.clear)
             .navigationTitle("阅读设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -28,7 +30,8 @@ struct ReaderSettingsSheet: View {
                 }
             }
         }
-        .presentationDetents([.large])
+        .presentationDetents([.medium, .large], selection: $detent)
+        .presentationBackground(.ultraThinMaterial)
         .presentationDragIndicator(.visible)
     }
 

@@ -31,7 +31,7 @@ final class PageCache: @unchecked Sendable {
     private let directory: URL
 
     private init() {
-        memory.countLimit = 60
+        memory.countLimit = 120
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         directory = caches.appendingPathComponent("Esjzone/PageCache", isDirectory: true)

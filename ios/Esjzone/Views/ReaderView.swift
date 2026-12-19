@@ -249,17 +249,21 @@ final class ReaderModel {
 
     func updateProgress(_ value: Double, store: AppStore) {
         let clamped = min(max(value, 0), 1)
-        progress = clamped
-        let count = content?.blocks.count ?? 1
-        blockIndex = Int(clamped * Double(max(count - 1, 0)))
+        if abs(clamped - progress) > 0.0005 {
+            progress = clamped
+            let count = content?.blocks.count ?? 1
+            blockIndex = Int(clamped * Double(max(count - 1, 0)))
+        }
         scheduleSave(store: store)
     }
 
     private func scheduleSave(store: AppStore) {
-        saveTask?.cancel()
+        guard saveTask == nil else { return }
         saveTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 1_200_000_000)
-            guard !Task.isCancelled, let self = self else { return }
+            guard let self = self else { return }
+            self.saveTask = nil
+            if Task.isCancelled { return }
             self.saveProgress(store: store)
         }
     }
@@ -320,6 +324,12 @@ private struct ReaderScrollMetrics: Equatable {
     var maxOffset: CGFloat
 }
 
+private final class ReaderScrollMetricsBox {
+    var offset: CGFloat = 0
+    var viewport: CGFloat = 0
+    var maxOffset: CGFloat = 0
+}
+
 struct ReaderView: View {
     let route: ReaderRoute
 
@@ -330,9 +340,7 @@ struct ReaderView: View {
     @State private var model: ReaderModel
     @State private var password = ""
     @State private var scrollPosition = ScrollPosition(edge: .top)
-    @State private var scrollOffset: CGFloat = 0
-    @State private var viewportHeight: CGFloat = 0
-    @State private var maxScrollOffset: CGFloat = 0
+    @State private var metrics = ReaderScrollMetricsBox()
 
     init(route: ReaderRoute) {
         self.route = route
@@ -501,9 +509,9 @@ struct ReaderView: View {
                         maxOffset: maxOffset
                     )
                 } action: { _, newValue in
-                    scrollOffset = newValue.offset
-                    viewportHeight = newValue.viewport
-                    maxScrollOffset = newValue.maxOffset
+                    metrics.offset = newValue.offset
+                    metrics.viewport = newValue.viewport
+                    metrics.maxOffset = newValue.maxOffset
                     model.updateProgress(newValue.progress, store: store)
                 }
                 .onChange(of: model.content?.url) { _, _ in
@@ -550,9 +558,9 @@ struct ReaderView: View {
     }
 
     private func scrollByPage(_ direction: Int) {
-        guard viewportHeight > 0 else { return }
-        let step = max(viewportHeight * 0.88, 120)
-        let target = min(max(scrollOffset + CGFloat(direction) * step, 0), maxScrollOffset)
+        guard metrics.viewport > 0 else { return }
+        let step = max(metrics.viewport * 0.88, 120)
+        let target = min(max(metrics.offset + CGFloat(direction) * step, 0), metrics.maxOffset)
         withAnimation(.easeInOut(duration: 0.22)) {
             scrollPosition.scrollTo(point: CGPoint(x: 0, y: target))
         }

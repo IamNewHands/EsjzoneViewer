@@ -463,6 +463,9 @@ final class AppStore {
 
     func clearCache() {
         PageCache.shared.clear()
+        if let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            try? FileManager.default.removeItem(at: support.appendingPathComponent("Esjzone/home_snapshot.json"))
+        }
         URLCache.shared.removeAllCachedResponses()
     }
 

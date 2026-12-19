@@ -126,12 +126,33 @@ struct SettingsView: View {
             }
 
             Section("关于") {
-                LabeledContent("版本", value: "1.0.0")
-                NavigationLink(value: AppRoute.licenses) {
-                    Label("开源许可", systemImage: "doc.text")
+                LabeledContent("版本", value: appVersion)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("EsjzoneViewer iOS")
+                        .font(.subheadline.weight(.semibold))
+                    Text("基于 SwiftUI 与 Liquid Glass 重写的 ESJ Zone 第三方阅读客户端，功能移植自 Android 原项目，仅供学习与个人阅读使用。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                NavigationLink(value: AppRoute.web(url: "https://github.com/IamNewHands/EsjzoneViewer")) {
-                    Label("GitHub 项目", systemImage: "link")
+                .padding(.vertical, 2)
+                aboutLink(
+                    title: "我的仓库",
+                    subtitle: "IamNewHands/EsjzoneViewer · iOS 移植作者 IamNewHands",
+                    url: "https://github.com/IamNewHands/EsjzoneViewer"
+                )
+                aboutLink(
+                    title: "源项目（Android）",
+                    subtitle: "breakyuna/EsjzoneViewer · 维护者 breakyuna",
+                    url: "https://github.com/breakyuna/EsjzoneViewer"
+                )
+                aboutLink(
+                    title: "原始项目",
+                    subtitle: "DeeChael/Esjzone · 原作者 DeeChael",
+                    url: "https://github.com/DeeChael/Esjzone"
+                )
+                NavigationLink(value: AppRoute.licenses) {
+                    Label("开源许可（GPL-3.0）", systemImage: "doc.text")
                 }
             }
         }
@@ -158,6 +179,25 @@ struct SettingsView: View {
                 Task { await store.logout() }
             }
             Button("取消", role: .cancel) {}
+        }
+    }
+
+    private var appVersion: String {
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+        return "\(short) (\(build))"
+    }
+
+    private func aboutLink(title: String, subtitle: String, url: String) -> some View {
+        NavigationLink(value: AppRoute.web(url: url)) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
         }
     }
 }

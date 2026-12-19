@@ -9,6 +9,28 @@ final class HomeModel {
     var error: String?
     var enrichedURLs = Set<String>()
 
+    init() {
+        if let url = Self.snapshotURL,
+           let raw = try? Data(contentsOf: url),
+           let cached = try? JSONDecoder().decode(HomeData.self, from: raw) {
+            data = cached
+        }
+    }
+
+    nonisolated private static var snapshotURL: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Esjzone/home_snapshot.json")
+    }
+
+    private func saveSnapshot(_ snapshot: HomeData) {
+        let url = Self.snapshotURL
+        Task.detached(priority: .utility) {
+            guard let url = url, let raw = try? JSONEncoder().encode(snapshot) else { return }
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? raw.write(to: url, options: .atomic)
+        }
+    }
+
     func load(store: AppStore, force: Bool = false) async {
         if isLoading { return }
         if data == nil { isLoading = true }
@@ -16,6 +38,7 @@ final class HomeModel {
         do {
             let loaded = try await EsjzoneClient.shared.fetchHome(auth: store.auth, forceRefresh: force)
             data = loaded
+            saveSnapshot(loaded)
             await enrichCarousel(store: store)
         } catch {
             if data == nil {
@@ -32,11 +55,16 @@ final class HomeModel {
         for item in targets {
             enrichedURLs.insert(item.url)
         }
+        var changed = false
         for item in targets {
             guard let enriched = await EsjzoneClient.shared.enrichWeeklyPopular(auth: store.auth, item: item) else { continue }
             guard var latest = self.data, let index = latest.weeklyPopular.firstIndex(where: { $0.url == item.url }) else { continue }
             latest.weeklyPopular[index] = enriched
             self.data = latest
+            changed = true
+        }
+        if changed, let snapshot = self.data {
+            saveSnapshot(snapshot)
         }
     }
 }
@@ -128,9 +156,7 @@ struct HomeView: View {
                 await model.load(store: store, force: true)
             }
             .task {
-                if model.data == nil {
-                    await model.load(store: store)
-                }
+                await model.load(store: store)
             }
         }
     }
