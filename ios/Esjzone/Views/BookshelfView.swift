@@ -116,6 +116,7 @@ struct BookshelfView: View {
                 if !hasSynced {
                     await sync(force: false)
                 }
+                store.fillMissingCovers()
             }
         }
     }
@@ -203,6 +204,7 @@ struct BookshelfView: View {
             }
         }
         syncing = false
+        store.fillMissingCovers()
     }
 }
 

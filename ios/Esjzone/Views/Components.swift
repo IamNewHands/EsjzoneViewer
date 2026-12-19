@@ -74,10 +74,10 @@ final class ImagePipeline: @unchecked Sendable {
                         "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
                         forHTTPHeaderField: "User-Agent"
                     )
-                    request.setValue("https://www.esjzone.cc/", forHTTPHeaderField: "Referer")
+                    request.setValue("image/avif,image/webp,image/apng,image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
                     let (data, response) = try await session.data(for: request)
                     guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else { return nil }
-                    return Self.downsample(data: data, maxPixel: pixel)
+                    return Self.downsample(data: data, maxPixel: pixel) ?? UIImage(data: data)
                 } catch {
                     return nil
                 }
@@ -153,11 +153,27 @@ struct CoverImage: View {
             loadedURL = url
             image = nil
         }
-        guard !url.isEmpty, let parsed = URL(string: url) else {
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
             image = nil
             return
         }
-        let key = ImagePipeline.cacheKey(url: url, maxPixel: pixelSize, scale: UIScreen.main.scale)
+        let lower = trimmed.lowercased()
+        let normalized: String
+        if lower.hasPrefix("https://") {
+            normalized = trimmed
+        } else if lower.hasPrefix("http://") {
+            normalized = "https://" + trimmed.dropFirst(7)
+        } else {
+            normalized = EsjzoneURL.resolve(trimmed)
+        }
+        let parsed = URL(string: normalized)
+            ?? URL(string: normalized.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? normalized)
+        guard let parsed = parsed else {
+            image = nil
+            return
+        }
+        let key = ImagePipeline.cacheKey(url: parsed.absoluteString, maxPixel: pixelSize, scale: UIScreen.main.scale)
         if let cached = ImagePipeline.shared.cachedImage(for: key) {
             image = cached
             return

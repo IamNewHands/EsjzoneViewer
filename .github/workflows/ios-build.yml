@@ -1,16 +1,9 @@
 name: iOS Build
 
 on:
+  # 仅在推送 v* 标签时构建并发布 Release；普通提交不再重复触发。
   push:
-    branches: [ master, main ]
     tags: [ 'v*' ]
-    paths:
-      - 'ios/**'
-      - '.github/workflows/ios-build.yml'
-  pull_request:
-    paths:
-      - 'ios/**'
-      - '.github/workflows/ios-build.yml'
   workflow_dispatch:
 
 permissions:

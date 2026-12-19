@@ -34,6 +34,7 @@ final class AppStore {
     var selectedTab: AppTab = .home
     var toast: String?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
+    @ObservationIgnored private var coverFillTask: Task<Void, Never>?
 
     // MARK: - Init
 
@@ -268,6 +269,64 @@ final class AppStore {
             }
         }
         if changed { saveBookshelf() }
+    }
+
+    func fillMissingCovers(limit: Int = 24) {
+        guard coverFillTask == nil else { return }
+        var seen = Set<String>()
+        var targets: [(url: String, name: String)] = []
+        for entry in bookshelf where entry.coverUrl.isEmpty {
+            if seen.insert(entry.url).inserted { targets.append((entry.url, entry.title)) }
+        }
+        for record in localHistory where record.coverUrl.isEmpty {
+            if seen.insert(record.novelUrl).inserted { targets.append((record.novelUrl, record.novelName)) }
+        }
+        let pendingTargets = Array(targets.prefix(limit))
+        guard !pendingTargets.isEmpty else { return }
+        let currentAuth = auth
+        coverFillTask = Task { [weak self] in
+            var resolved: [(String, String)] = []
+            await withTaskGroup(of: (String, String)?.self) { group in
+                var nextIndex = 0
+                while nextIndex < 3 && nextIndex < pendingTargets.count {
+                    let next = pendingTargets[nextIndex]
+                    nextIndex += 1
+                    group.addTask {
+                        guard let detail = try? await EsjzoneClient.shared.fetchNovelDetail(auth: currentAuth, url: next.url, name: next.name),
+                              !detail.coverUrl.isEmpty else { return nil }
+                        return (next.url, detail.coverUrl)
+                    }
+                }
+                while let result = await group.next() {
+                    if let result = result { resolved.append(result) }
+                    if nextIndex < pendingTargets.count {
+                        let next = pendingTargets[nextIndex]
+                        nextIndex += 1
+                        group.addTask {
+                            guard let detail = try? await EsjzoneClient.shared.fetchNovelDetail(auth: currentAuth, url: next.url, name: next.name),
+                                  !detail.coverUrl.isEmpty else { return nil }
+                            return (next.url, detail.coverUrl)
+                        }
+                    }
+                }
+            }
+            guard let self = self else { return }
+            var changedShelf = false
+            var changedHistory = false
+            for (url, cover) in resolved {
+                if let index = self.bookshelf.firstIndex(where: { $0.url == url }), self.bookshelf[index].coverUrl.isEmpty {
+                    self.bookshelf[index].coverUrl = cover
+                    changedShelf = true
+                }
+                if let index = self.localHistory.firstIndex(where: { $0.novelUrl == url }), self.localHistory[index].coverUrl.isEmpty {
+                    self.localHistory[index].coverUrl = cover
+                    changedHistory = true
+                }
+            }
+            if changedShelf { self.saveBookshelf() }
+            if changedHistory { self.saveHistory() }
+            self.coverFillTask = nil
+        }
     }
 
     func refreshShelfMetadata(from detail: NovelDetail) {

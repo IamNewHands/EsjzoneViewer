@@ -59,7 +59,9 @@ struct HistoryView: View {
                 RouteDestinationView(route: route)
             }
             .task(id: mode) {
-                if mode == .cloud && !cloudLoaded && store.isLoggedIn {
+                if mode == .local {
+                    store.fillMissingCovers()
+                } else if !cloudLoaded && store.isLoggedIn {
                     await loadCloud(force: false)
                 }
             }

@@ -50,7 +50,7 @@ final class HomeModel {
 
     private func enrichCarousel(store: AppStore) async {
         guard let current = data else { return }
-        let targets = current.weeklyPopular.prefix(5).filter { !$0.enriched && !enrichedURLs.contains($0.url) }
+        let targets = current.weeklyPopular.prefix(5).filter { ($0.coverUrl.isEmpty || !$0.enriched) && !enrichedURLs.contains($0.url) }
         if targets.isEmpty { return }
         for item in targets {
             enrichedURLs.insert(item.url)

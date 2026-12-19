@@ -585,7 +585,10 @@ final class EsjzoneClient: @unchecked Sendable {
         let name = detail?.q1("h2")?.txt()
 
         var enriched = item
-        enriched.coverUrl = HTMLParsers.coverURL(fromImage: doc.q1(".product-gallery img, .book-detail img"), baseURL: url)
+        let resolvedCover = HTMLParsers.coverURL(fromImage: doc.q1(".product-gallery img, .book-detail img"), baseURL: url)
+        if !resolvedCover.isEmpty {
+            enriched.coverUrl = resolvedCover
+        }
         enriched.descriptionPreview = preview
         enriched.type = type
         enriched.views = views
@@ -741,7 +744,7 @@ final class EsjzoneClient: @unchecked Sendable {
         request.httpMethod = "GET"
         request.timeoutInterval = 22
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue("https://www.esjzone.cc/", forHTTPHeaderField: "Referer")
+        request.setValue("https://www.wenku8.net/", forHTTPHeaderField: "Referer")
         request.setValue("zh-TW,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
         let (data, http, _) = try await perform(request)
         guard (200...299).contains(http.statusCode) else { throw EsjError.http(http.statusCode) }
