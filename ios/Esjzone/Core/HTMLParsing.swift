@@ -262,19 +262,8 @@ enum HTMLParsers {
     }
 
     private static func positionalHomeRoot(_ doc: Document, index: Int) -> Element? {
-        guard let body = doc.body() else { return nil }
-        let bodyDivs = body.childrenArray().filter { $0.tagLower() == "div" }
-        guard bodyDivs.count >= 3 else { return nil }
-        let third = bodyDivs[2]
-        guard let section = third.childrenArray().first(where: { $0.tagLower() == "section" }) else { return nil }
-        guard let firstDiv = section.childrenArray().first(where: { $0.tagLower() == "div" }) else { return nil }
-        let containers = firstDiv.childrenArray().filter { $0.tagLower() == "div" }
-        guard let container = containers.first else { return nil }
-        let divs = container.childrenArray().filter { $0.tagLower() == "div" }
-        if divs.count >= index { return divs[index - 1] }
-        let fallbackDivs = firstDiv.childrenArray().filter { $0.tagLower() == "div" }
-        if fallbackDivs.count >= index { return fallbackDivs[index - 1] }
-        return nil
+        let selector = "html > body > div:nth-of-type(3) > section > div > div:nth-of-type(1) > div:nth-of-type(\(index))"
+        return doc.q1(selector)
     }
 
     static func parseHome(_ html: String, baseURL: String) throws -> HomeData {

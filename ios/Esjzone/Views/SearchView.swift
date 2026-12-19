@@ -148,25 +148,30 @@ struct SearchView: View {
                 .padding(.horizontal, 16)
                 FlowLayout(spacing: 8) {
                     ForEach(store.searchHistory, id: \.self) { term in
-                        Button {
-                            keyword = term
-                            performSearch(force: true)
-                        } label: {
-                            HStack(spacing: 6) {
+                        HStack(spacing: 6) {
+                            Button {
+                                keyword = term
+                                performSearch(force: true)
+                            } label: {
                                 Text(term)
                                     .font(.subheadline)
+                            }
+                            .buttonStyle(.plain)
+                            Button {
+                                withAnimation(.snappy) { store.removeSearchHistory(term) }
+                            } label: {
                                 Image(systemName: "xmark")
                                     .font(.system(size: 9, weight: .bold))
                                     .foregroundStyle(.secondary)
-                                    .onTapGesture {
-                                        withAnimation(.snappy) { store.removeSearchHistory(term) }
-                                    }
+                                    .padding(4)
+                                    .contentShape(Rectangle())
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("删除搜索记录 \(term)")
                         }
-                        .buttonStyle(.plain)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Color(.secondarySystemGroupedBackground), in: Capsule())
                     }
                 }
                 .padding(.horizontal, 16)

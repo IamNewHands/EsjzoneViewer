@@ -184,12 +184,14 @@ final class ReaderModel {
     // MARK: - Navigation
 
     func open(_ newChapter: Chapter, store: AppStore, progress: Double = 0, blockIndex: Int = 0) {
+        if isLoading && sameChapter(chapter.url, newChapter.url) { return }
         saveElapsed(store: store)
         saveProgress(store: store)
         chapter = newChapter
         self.progress = progress
         self.blockIndex = blockIndex
         pendingScrollBlock = blockIndex > 0 ? blockIndex : nil
+        isLoading = true
         if let index = chapters.firstIndex(where: { sameChapter($0.url, newChapter.url) }) {
             chapterIndex = index
         }
@@ -483,14 +485,15 @@ struct ReaderView: View {
                     model.updateProgress(newValue, store: store)
                 }
                 .onChange(of: model.content?.url) { _, _ in
-                    guard let target = model.consumeScrollTarget() else { return }
+                    let target = model.consumeScrollTarget()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                        proxy.scrollTo(target, anchor: .top)
+                        proxy.scrollTo(target ?? 0, anchor: .top)
                     }
                 }
                 .simultaneousGesture(
                     SpatialTapGesture()
                         .onEnded { value in
+                            guard model.content != nil else { return }
                             let x = value.location.x
                             if x < geo.size.width * 0.28 {
                                 model.openPrevious(store: store)
@@ -499,7 +502,8 @@ struct ReaderView: View {
                             } else {
                                 model.showControls.toggle()
                             }
-                        }
+                        },
+                    including: model.showControls ? .none : .all
                 )
             }
         }
@@ -659,7 +663,13 @@ struct ReaderView: View {
     private var controlsOverlay: some View {
         VStack(spacing: 0) {
             topBar
-            Spacer()
+            if model.content != nil {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { model.showControls = false }
+            } else {
+                Spacer()
+            }
             bottomBar
         }
     }

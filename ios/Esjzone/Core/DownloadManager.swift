@@ -113,6 +113,9 @@ final class DownloadManager {
     }
 
     func downloadedCount(novelUrl: String) -> Int {
+        if let meta = novels.first(where: { $0.novelUrl == novelUrl }) {
+            return meta.downloadedChapterUrls.count
+        }
         let dir = Self.chaptersDirectory(novelUrl)
         guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return 0 }
         return files.filter { $0.pathExtension == "json" }.count
