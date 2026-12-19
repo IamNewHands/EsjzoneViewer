@@ -77,7 +77,7 @@ struct LicensesView: View {
                 aboutCard
                 licenseCard(
                     title: "Esjzone iOS",
-                    body: "本项目是 EsjzoneViewer 的 iOS 原生 SwiftUI 重制版，遵循 GNU General Public License v3.0 发布。\n\n本项目与 ESJ Zone 官方无关，仅作为第三方阅读客户端。"
+                    body: "EsjzoneViewer iOS 是基于 SwiftUI 与 Liquid Glass 开发的原生 iOS 第三方 ESJ Zone 阅读客户端，遵循 GNU General Public License v3.0 发布。\n\n本项目与 ESJ Zone 官方无关，仅作为第三方阅读客户端。"
                 )
                 licenseCard(
                     title: "SwiftSoup",
@@ -85,7 +85,7 @@ struct LicensesView: View {
                 )
                 licenseCard(
                     title: "Apple 框架",
-                    body: "SwiftUI · Foundation · WebKit · SafariServices · Charts · CryptoKit · Security"
+                    body: "SwiftUI · Foundation · AVFoundation · MediaPlayer · WebKit · SafariServices · Charts · CryptoKit · Security"
                 )
             }
             .padding(16)
@@ -104,20 +104,20 @@ struct LicensesView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Text("基于 SwiftUI 与 Liquid Glass 重写的 ESJ Zone 第三方阅读客户端，功能移植自 Android 原项目，仅供学习与个人阅读使用。")
+            Text("基于 SwiftUI 与 Liquid Glass 开发的原生 iOS ESJ Zone 第三方阅读客户端，仅供学习与个人阅读使用。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Divider()
             aboutLink(
-                title: "我的仓库",
-                subtitle: "IamNewHands/EsjzoneViewer · iOS 移植作者 IamNewHands",
+                title: "iOS 仓库",
+                subtitle: "IamNewHands/EsjzoneViewer · iOS 移植与维护 IamNewHands",
                 url: "https://github.com/IamNewHands/EsjzoneViewer"
             )
             Divider()
             aboutLink(
-                title: "源项目（Android）",
-                subtitle: "breakyuna/EsjzoneViewer · 维护者 breakyuna",
+                title: "Android 源项目",
+                subtitle: "breakyuna/EsjzoneViewer · Android 维护者 breakyuna",
                 url: "https://github.com/breakyuna/EsjzoneViewer"
             )
             Divider()

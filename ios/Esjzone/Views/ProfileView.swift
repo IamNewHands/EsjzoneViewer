@@ -338,7 +338,7 @@ struct ProfileView: View {
             Text("Esjzone iOS \(appVersionText)")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
-            Text("基于原 Android 项目重制的原生 SwiftUI 客户端")
+            Text("原生 SwiftUI iOS 客户端 · 基于 EsjzoneViewer 移植")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
         }
