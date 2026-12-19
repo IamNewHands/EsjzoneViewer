@@ -92,6 +92,4 @@ jobs:
         with:
           files: |
             Esjzone-unsigned.ipa
-            Esjzone-unsigned.ipa.sha256
-            Esjzone-app.zip
           generate_release_notes: true
