@@ -65,9 +65,16 @@ struct SystemMessagesView: View {
 }
 
 struct LicensesView: View {
+    private var appVersion: String {
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+        return "\(short) (\(build))"
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                aboutCard
                 licenseCard(
                     title: "Esjzone iOS",
                     body: "本项目是 EsjzoneViewer 的 iOS 原生 SwiftUI 重制版，遵循 GNU General Public License v3.0 发布。\n\n本项目与 ESJ Zone 官方无关，仅作为第三方阅读客户端。"
@@ -84,8 +91,66 @@ struct LicensesView: View {
             .padding(16)
         }
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
-        .navigationTitle("开源许可")
+        .navigationTitle("关于与开源许可")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var aboutCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("EsjzoneViewer iOS")
+                    .font(.headline)
+                Text("版本 \(appVersion)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Text("基于 SwiftUI 与 Liquid Glass 重写的 ESJ Zone 第三方阅读客户端，功能移植自 Android 原项目，仅供学习与个人阅读使用。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Divider()
+            aboutLink(
+                title: "我的仓库",
+                subtitle: "IamNewHands/EsjzoneViewer · iOS 移植作者 IamNewHands",
+                url: "https://github.com/IamNewHands/EsjzoneViewer"
+            )
+            Divider()
+            aboutLink(
+                title: "源项目（Android）",
+                subtitle: "breakyuna/EsjzoneViewer · 维护者 breakyuna",
+                url: "https://github.com/breakyuna/EsjzoneViewer"
+            )
+            Divider()
+            aboutLink(
+                title: "原始项目",
+                subtitle: "DeeChael/Esjzone · 原作者 DeeChael",
+                url: "https://github.com/DeeChael/Esjzone"
+            )
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func aboutLink(title: String, subtitle: String, url: String) -> some View {
+        NavigationLink(value: AppRoute.web(url: url)) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.primary)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.up.right.square")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     private func licenseCard(title: String, body: String) -> some View {

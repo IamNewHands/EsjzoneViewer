@@ -113,6 +113,71 @@ private extension UIImage {
     }
 }
 
+struct CachedAvatarView: View {
+    let urlString: String
+    let accent: Color
+    var size: CGFloat = 64
+
+    @State private var image: UIImage?
+    @State private var loadedURL = ""
+
+    private var normalized: String {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("https://") { return trimmed }
+        if lower.hasPrefix("http://") { return "https://" + trimmed.dropFirst(7) }
+        if trimmed.isEmpty { return "" }
+        return EsjzoneURL.resolve(trimmed)
+    }
+
+    var body: some View {
+        ZStack {
+            if let displayImage {
+                Image(uiImage: displayImage)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Circle().fill(accent.opacity(0.16))
+                Image(systemName: "person.fill")
+                    .font(.system(size: size * 0.44))
+                    .foregroundStyle(accent)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .overlay(Circle().strokeBorder(accent.opacity(0.35), lineWidth: 2))
+        .task(id: normalized) {
+            await load()
+        }
+    }
+
+    private var displayImage: UIImage? {
+        if let image { return image }
+        guard !normalized.isEmpty else { return nil }
+        let key = ImagePipeline.cacheKey(url: normalized, maxPixel: size, scale: UIScreen.main.scale)
+        return ImagePipeline.shared.cachedImage(for: key)
+    }
+
+    @MainActor
+    private func load() async {
+        let target = normalized
+        guard !target.isEmpty, let url = URL(string: target) else { return }
+        let key = ImagePipeline.cacheKey(url: target, maxPixel: size, scale: UIScreen.main.scale)
+        if let cached = ImagePipeline.shared.cachedImage(for: key) {
+            image = cached
+            loadedURL = target
+            return
+        }
+        if loadedURL != target {
+            loadedURL = target
+            image = nil
+        }
+        let loaded = await ImagePipeline.shared.image(url: url, maxPixel: size)
+        if Task.isCancelled { return }
+        image = loaded
+    }
+}
+
 // MARK: - Cover
 
 struct CoverImage: View {

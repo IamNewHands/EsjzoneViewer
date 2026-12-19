@@ -164,17 +164,8 @@ struct ProfileView: View {
 
     @ViewBuilder
     private var avatar: some View {
-        if let urlString = profile?.avatarUrl, !urlString.isEmpty, let url = URL(string: urlString) {
-            AsyncImage(url: url) { phase in
-                if let image = phase.image {
-                    image.resizable().scaledToFill()
-                } else {
-                    avatarPlaceholder
-                }
-            }
-            .frame(width: 64, height: 64)
-            .clipShape(Circle())
-            .overlay(Circle().strokeBorder(store.palette.accent.opacity(0.35), lineWidth: 2))
+        if let urlString = profile?.avatarUrl, !urlString.isEmpty {
+            CachedAvatarView(urlString: urlString, accent: store.palette.accent, size: 64)
         } else {
             avatarPlaceholder
         }
