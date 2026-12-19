@@ -50,21 +50,56 @@ final class HomeModel {
 
     private func enrichCarousel(store: AppStore) async {
         guard let current = data else { return }
-        let targets = current.weeklyPopular.prefix(5).filter { ($0.coverUrl.isEmpty || !$0.enriched) && !enrichedURLs.contains($0.url) }
+        let targets = Array(current.weeklyPopular.prefix(5).filter {
+            ($0.coverUrl.isEmpty || !$0.enriched) && !enrichedURLs.contains($0.url)
+        })
         if targets.isEmpty { return }
         for item in targets {
             enrichedURLs.insert(item.url)
         }
-        var changed = false
-        for item in targets {
-            guard let enriched = await EsjzoneClient.shared.enrichWeeklyPopular(auth: store.auth, item: item) else { continue }
-            guard var latest = self.data, let index = latest.weeklyPopular.firstIndex(where: { $0.url == item.url }) else { continue }
-            latest.weeklyPopular[index] = enriched
-            self.data = latest
-            changed = true
+        let auth = store.auth
+        let results = await withTaskGroup(of: WeeklyPopular?.self) { group in
+            for item in targets {
+                group.addTask {
+                    guard let detail = try? await EsjzoneClient.shared.fetchNovelDetail(auth: auth, url: item.url, name: item.name) else {
+                        return nil
+                    }
+                    var enriched = item
+                    if !detail.coverUrl.isEmpty { enriched.coverUrl = detail.coverUrl }
+                    if !detail.name.isEmpty { enriched.name = detail.name }
+                    if !detail.author.isEmpty { enriched.author = detail.author }
+                    if !detail.type.isEmpty { enriched.type = detail.type }
+                    if detail.views > 0 { enriched.views = detail.views }
+                    if detail.likes > 0 { enriched.likes = detail.likes }
+                    enriched.isAdult = item.isAdult || detail.isAdult
+                    var preview = detail.descriptionText
+                        .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if preview.count > 100 {
+                        preview = String(preview.prefix(99)) + "…"
+                    }
+                    if !preview.isEmpty { enriched.descriptionPreview = preview }
+                    enriched.enriched = true
+                    return enriched
+                }
+            }
+            var collected: [WeeklyPopular] = []
+            while let result = await group.next() {
+                if let result = result { collected.append(result) }
+            }
+            return collected
         }
-        if changed, let snapshot = self.data {
-            saveSnapshot(snapshot)
+        guard !results.isEmpty, var latest = self.data else { return }
+        var changed = false
+        for enriched in results {
+            if let index = latest.weeklyPopular.firstIndex(where: { $0.url == enriched.url }) {
+                latest.weeklyPopular[index] = enriched
+                changed = true
+            }
+        }
+        if changed {
+            self.data = latest
+            saveSnapshot(latest)
         }
     }
 }

@@ -4,7 +4,6 @@ struct ReaderSettingsSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
-    @State private var detent: PresentationDetent = .medium
 
     var body: some View {
         NavigationStack {
@@ -30,7 +29,8 @@ struct ReaderSettingsSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large], selection: $detent)
+        .presentationDetents([.medium])
+        .presentationContentInteraction(.scrolls)
         .presentationBackground(.ultraThinMaterial)
         .presentationDragIndicator(.visible)
     }

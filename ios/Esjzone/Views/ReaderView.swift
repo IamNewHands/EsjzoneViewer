@@ -510,6 +510,7 @@ struct ReaderView: View {
                     .padding(.top, 78)
                     .padding(.bottom, 132)
                 }
+                .id(model.chapter.url)
                 .scrollIndicators(.hidden)
                 .scrollPosition($scrollPosition)
                 .onScrollGeometryChange(for: ReaderScrollMetrics.self) { geometry in
@@ -529,17 +530,22 @@ struct ReaderView: View {
                     metrics.maxOffset = newValue.maxOffset
                     model.updateProgress(newValue.progress, store: store)
                 }
+                .onChange(of: model.chapter.url) { _, _ in
+                    scrollPosition = ScrollPosition(edge: .top)
+                    metrics.offset = 0
+                    metrics.maxOffset = 0
+                }
                 .onChange(of: model.content?.url) { _, newValue in
                     guard newValue != nil else { return }
                     let target = model.consumeScrollTarget()
                     scrollPosition.scrollTo(edge: .top)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                         guard let target else {
                             scrollPosition.scrollTo(edge: .top)
                             return
                         }
                         if target.anchorBottom {
-                            proxy.scrollTo(target.index, anchor: .bottom)
+                            scrollPosition.scrollTo(edge: .bottom)
                         } else if target.index > 0 {
                             proxy.scrollTo(target.index, anchor: .top)
                         } else {
