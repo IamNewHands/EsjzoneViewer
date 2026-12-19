@@ -13,6 +13,7 @@ struct ReaderSettingsSheet: View {
                     fontSection
                     sliderSection
                     togglesSection
+                    tapSection
                     resetButton
                 }
                 .padding(16)
@@ -207,6 +208,14 @@ struct ReaderSettingsSheet: View {
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
+    private var tapSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("点击翻页区域")
+                .font(.headline)
+            TapZoneEditor()
+        }
+    }
+
     private var resetButton: some View {
         Button {
             store.updateReader { $0 = ReaderPreferences() }
@@ -217,6 +226,115 @@ struct ReaderSettingsSheet: View {
                 .frame(height: 46)
         }
         .buttonStyle(.glass)
+    }
+}
+
+struct TapZoneEditor: View {
+    @Environment(AppStore.self) private var store
+
+    private var layout: TapLayout { store.reader.tapLayout }
+    private var actions: [TapAction] {
+        let list = store.reader.actions(for: layout)
+        return list.count >= layout.zoneCount ? list : TapLayout.defaultActions(for: layout)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("区域划分")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                Menu {
+                    ForEach(TapLayout.allCases) { item in
+                        Button {
+                            store.updateReader { $0.tapLayout = item }
+                        } label: {
+                            if item == layout {
+                                Label(item.label, systemImage: "checkmark")
+                            } else {
+                                Text(item.label)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(layout.label)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.caption2)
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(store.palette.accent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(store.palette.accent.opacity(0.10), in: Capsule())
+                }
+            }
+
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: layout.columns), spacing: 8) {
+                ForEach(Array(actions.prefix(layout.zoneCount).enumerated()), id: \.offset) { index, action in
+                    zoneCell(index: index, action: action)
+                }
+            }
+
+            Text("点击上方区域可自定义触发操作；阅读时按所选划分响应点击。翻页按屏幕高度上下滚动。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func zoneCell(index: Int, action: TapAction) -> some View {
+        Menu {
+            ForEach(TapAction.allCases) { option in
+                Button {
+                    setAction(option, at: index)
+                } label: {
+                    if option == action {
+                        Label(option.label, systemImage: "checkmark")
+                    } else {
+                        Text(option.label)
+                    }
+                }
+            }
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: action.icon)
+                    .font(.system(size: 14, weight: .semibold))
+                Text(action.shortLabel)
+                    .font(.caption2.weight(.medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: cellHeight)
+            .background(store.palette.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(store.palette.accent.opacity(0.25), lineWidth: 0.8)
+            )
+            .foregroundStyle(store.palette.accent)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("区域 \(index + 1)：\(action.label)")
+    }
+
+    private var cellHeight: CGFloat {
+        switch layout.rows {
+        case 1: return 72
+        case 2: return 58
+        default: return 48
+        }
+    }
+
+    private func setAction(_ action: TapAction, at index: Int) {
+        store.updateReader { prefs in
+            var list = prefs.actions(for: layout)
+            guard index < list.count else { return }
+            list[index] = action
+            prefs.setActions(list, for: layout)
+        }
     }
 }
 

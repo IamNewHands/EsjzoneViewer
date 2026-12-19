@@ -10,6 +10,7 @@ final class AppStore {
     var currentDomain: String
     var email: String?
     var guestMode: Bool = false
+    var isAuthenticated: Bool = false
     var profile: UserProfile?
 
     // MARK: - Settings
@@ -45,6 +46,7 @@ final class AppStore {
         }
         currentDomain = domain
         email = SessionStore.shared.email(for: domain)
+        isAuthenticated = SessionStore.shared.hasCredentials(domain)
         themeMode = ThemeMode(rawValue: defaults.string(forKey: "esj.themeMode") ?? "") ?? .system
         palette = Palette(rawValue: defaults.string(forKey: "esj.palette") ?? "") ?? .crimson
         showAdult = defaults.object(forKey: "esj.showAdult") as? Bool ?? true
@@ -64,7 +66,7 @@ final class AppStore {
 
     // MARK: - Computed
 
-    var isLoggedIn: Bool { SessionStore.shared.hasCredentials(currentDomain) }
+    var isLoggedIn: Bool { isAuthenticated }
     var isGuest: Bool { !isLoggedIn && guestMode }
     var auth: AuthContext { AuthContext(domain: currentDomain, loggedIn: isLoggedIn, email: email) }
     var downloads: DownloadManager { DownloadManager.shared }
@@ -87,6 +89,8 @@ final class AppStore {
             currentDomain = session.domain
             self.email = session.email
             guestMode = false
+            isAuthenticated = true
+            selectedTab = .home
             profile = nil
             UserDefaults.standard.set(currentDomain, forKey: "esj.domain")
         }
@@ -101,6 +105,7 @@ final class AppStore {
         email = nil
         profile = nil
         guestMode = false
+        isAuthenticated = false
         showToast("已退出登录")
     }
 
@@ -108,9 +113,10 @@ final class AppStore {
         guard EsjzoneURL.domains.contains(domain) else { return }
         currentDomain = domain
         email = SessionStore.shared.email(for: domain)
+        isAuthenticated = SessionStore.shared.hasCredentials(domain)
         profile = nil
         UserDefaults.standard.set(domain, forKey: "esj.domain")
-        if !isLoggedIn { guestMode = true }
+        if !isAuthenticated { guestMode = true }
     }
 
     func enterGuestMode() {

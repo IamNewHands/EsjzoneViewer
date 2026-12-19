@@ -279,7 +279,7 @@ struct WeeklyUpdatesSection: View {
                 .padding(.horizontal, 16)
             }
             if let day = selectedDay, !day.novels.isEmpty {
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
                     ForEach(day.novels) { card in
                         NavigationLink(value: AppRoute.novel(url: card.url, name: card.name)) {
                             NovelListRow(card: card)

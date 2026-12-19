@@ -6,7 +6,7 @@ struct RootView: View {
 
     var body: some View {
         ZStack {
-            if store.isLoggedIn || store.guestMode {
+            if store.isAuthenticated || store.guestMode {
                 MainTabView()
                     .transition(.opacity)
             } else {
@@ -21,7 +21,7 @@ struct RootView: View {
             ToastOverlay()
                 .zIndex(3)
         }
-        .animation(.easeInOut(duration: 0.35), value: store.isLoggedIn)
+        .animation(.easeInOut(duration: 0.35), value: store.isAuthenticated)
         .animation(.easeInOut(duration: 0.35), value: store.guestMode)
         .task {
             try? await Task.sleep(nanoseconds: 700_000_000)

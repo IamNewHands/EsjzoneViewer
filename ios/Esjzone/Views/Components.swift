@@ -1,4 +1,6 @@
 import SwiftUI
+import UIKit
+import ImageIO
 
 // MARK: - Formatting
 
@@ -28,6 +30,89 @@ func formattedDuration(_ seconds: TimeInterval) -> String {
     return "\(total) 秒"
 }
 
+// MARK: - Image pipeline
+
+final class ImagePipeline: @unchecked Sendable {
+    static let shared = ImagePipeline()
+
+    private let cache = NSCache<NSString, UIImage>()
+    private let lock = NSLock()
+    private var inFlight: [String: Task<UIImage?, Never>] = [:]
+    private let session: URLSession
+
+    private init() {
+        cache.countLimit = 240
+        cache.totalCostLimit = 160 * 1024 * 1024
+        let config = URLSessionConfiguration.default
+        config.urlCache = URLCache.shared
+        config.requestCachePolicy = .returnCacheDataElseLoad
+        config.timeoutIntervalForRequest = 20
+        config.httpMaximumConnectionsPerHost = 6
+        session = URLSession(configuration: config)
+    }
+
+    static func cacheKey(url: String, maxPixel: CGFloat, scale: CGFloat) -> String {
+        "\(url)#\(Int(max(1, maxPixel * scale)))"
+    }
+
+    func cachedImage(for key: String) -> UIImage? {
+        cache.object(forKey: key as NSString)
+    }
+
+    func image(url: URL, maxPixel: CGFloat) async -> UIImage? {
+        let scale = await MainActor.run { UIScreen.main.scale }
+        let pixel = max(1, maxPixel * scale)
+        let key = Self.cacheKey(url: url.absoluteString, maxPixel: maxPixel, scale: scale)
+        if let cached = cachedImage(for: key) { return cached }
+
+        let task: Task<UIImage?, Never> = lock.withLock {
+            if let existing = inFlight[key] { return existing }
+            let created = Task<UIImage?, Never> { [session] in
+                do {
+                    var request = URLRequest(url: url)
+                    request.setValue(
+                        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+                        forHTTPHeaderField: "User-Agent"
+                    )
+                    request.setValue("https://www.esjzone.cc/", forHTTPHeaderField: "Referer")
+                    let (data, response) = try await session.data(for: request)
+                    guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else { return nil }
+                    return Self.downsample(data: data, maxPixel: pixel)
+                } catch {
+                    return nil
+                }
+            }
+            inFlight[key] = created
+            return created
+        }
+
+        let image = await task.value
+        lock.withLock { inFlight[key] = nil }
+        if let image = image {
+            cache.setObject(image, forKey: key as NSString, cost: image.decodedByteCost)
+        }
+        return image
+    }
+
+    private static func downsample(data: Data, maxPixel: CGFloat) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(1, maxPixel)
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: cgImage)
+    }
+}
+
+private extension UIImage {
+    var decodedByteCost: Int {
+        Int(size.width * scale * size.height * scale * 4)
+    }
+}
+
 // MARK: - Cover
 
 struct CoverImage: View {
@@ -36,21 +121,17 @@ struct CoverImage: View {
     var height: CGFloat
     var cornerRadius: CGFloat = 12
 
+    @State private var image: UIImage?
+    @State private var loadedURL: String = ""
+
+    private var pixelSize: CGFloat { max(width, height) }
+
     var body: some View {
-        Group {
-            if !url.isEmpty, let parsed = URL(string: url) {
-                AsyncImage(url: parsed, transaction: Transaction(animation: .easeInOut(duration: 0.2))) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFill()
-                    case .failure:
-                        placeholder
-                    case .empty:
-                        placeholder.overlay(ProgressView().controlSize(.small))
-                    @unknown default:
-                        placeholder
-                    }
-                }
+        ZStack {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
             } else {
                 placeholder
             }
@@ -61,7 +142,29 @@ struct CoverImage: View {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
         )
-        .shadow(color: .black.opacity(0.12), radius: 6, x: 0, y: 3)
+        .task(id: url) {
+            await load()
+        }
+    }
+
+    @MainActor
+    private func load() async {
+        if loadedURL != url {
+            loadedURL = url
+            image = nil
+        }
+        guard !url.isEmpty, let parsed = URL(string: url) else {
+            image = nil
+            return
+        }
+        let key = ImagePipeline.cacheKey(url: url, maxPixel: pixelSize, scale: UIScreen.main.scale)
+        if let cached = ImagePipeline.shared.cachedImage(for: key) {
+            image = cached
+            return
+        }
+        let loaded = await ImagePipeline.shared.image(url: parsed, maxPixel: pixelSize)
+        if Task.isCancelled { return }
+        image = loaded
     }
 
     private var placeholder: some View {

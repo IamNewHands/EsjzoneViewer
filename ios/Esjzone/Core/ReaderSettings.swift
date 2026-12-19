@@ -208,6 +208,120 @@ enum ReaderFontChoice: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum TapAction: String, Codable, CaseIterable, Identifiable {
+    case previousChapter
+    case nextChapter
+    case previousPage
+    case nextPage
+    case toggleControls
+    case none
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .previousChapter: return "上一章"
+        case .nextChapter: return "下一章"
+        case .previousPage: return "上一页"
+        case .nextPage: return "下一页"
+        case .toggleControls: return "显示/隐藏菜单"
+        case .none: return "无操作"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .previousChapter: return "上一章"
+        case .nextChapter: return "下一章"
+        case .previousPage: return "上一页"
+        case .nextPage: return "下一页"
+        case .toggleControls: return "菜单"
+        case .none: return "无"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .previousChapter: return "backward.end.fill"
+        case .nextChapter: return "forward.end.fill"
+        case .previousPage: return "chevron.up"
+        case .nextPage: return "chevron.down"
+        case .toggleControls: return "menubar.rectangle"
+        case .none: return "slash.circle"
+        }
+    }
+}
+
+enum TapLayout: String, Codable, CaseIterable, Identifiable {
+    case nineGrid
+    case leftRightHalves
+    case topBottomHalves
+    case thirds
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .nineGrid: return "九宫格"
+        case .leftRightHalves: return "左右各半"
+        case .topBottomHalves: return "上下各半"
+        case .thirds: return "左右三等分"
+        }
+    }
+
+    var zoneCount: Int {
+        switch self {
+        case .nineGrid: return 9
+        case .leftRightHalves, .topBottomHalves: return 2
+        case .thirds: return 3
+        }
+    }
+
+    var columns: Int {
+        switch self {
+        case .nineGrid: return 3
+        case .leftRightHalves: return 2
+        case .topBottomHalves: return 1
+        case .thirds: return 3
+        }
+    }
+
+    var rows: Int {
+        switch self {
+        case .nineGrid: return 3
+        case .leftRightHalves: return 1
+        case .topBottomHalves: return 2
+        case .thirds: return 1
+        }
+    }
+
+    func zone(for location: CGPoint, in size: CGSize) -> Int {
+        guard size.width > 0, size.height > 0 else { return 0 }
+        let x = min(max(location.x / size.width, 0), 0.9999)
+        let y = min(max(location.y / size.height, 0), 0.9999)
+        let col = min(Int(x * CGFloat(columns)), columns - 1)
+        let row = min(Int(y * CGFloat(rows)), rows - 1)
+        return row * columns + col
+    }
+
+    static func defaultActions(for layout: TapLayout) -> [TapAction] {
+        switch layout {
+        case .nineGrid:
+            return [
+                .previousPage, .previousChapter, .nextPage,
+                .previousPage, .toggleControls, .nextPage,
+                .previousPage, .nextChapter, .nextPage
+            ]
+        case .leftRightHalves:
+            return [.previousChapter, .nextChapter]
+        case .topBottomHalves:
+            return [.previousPage, .nextPage]
+        case .thirds:
+            return [.previousChapter, .toggleControls, .nextChapter]
+        }
+    }
+}
+
 struct ReaderPreferences: Codable, Equatable {
     var theme: ReaderTheme = .system
     var font: ReaderFontChoice = .system
@@ -219,4 +333,66 @@ struct ReaderPreferences: Codable, Equatable {
     var brightness: Double = 1.0
     var eyeProtection: Bool = false
     var showChapterName: Bool = true
+    var tapLayout: TapLayout = .nineGrid
+    var nineGridActions: [TapAction] = TapLayout.defaultActions(for: .nineGrid)
+    var leftRightActions: [TapAction] = TapLayout.defaultActions(for: .leftRightHalves)
+    var topBottomActions: [TapAction] = TapLayout.defaultActions(for: .topBottomHalves)
+    var thirdsActions: [TapAction] = TapLayout.defaultActions(for: .thirds)
+
+    init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case theme, font, fontSize, lineSpacing, paragraphSpacing, horizontalPadding
+        case firstLineIndent, brightness, eyeProtection, showChapterName
+        case tapLayout, nineGridActions, leftRightActions, topBottomActions, thirdsActions
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        theme = try c.decodeIfPresent(ReaderTheme.self, forKey: .theme) ?? .system
+        font = try c.decodeIfPresent(ReaderFontChoice.self, forKey: .font) ?? .system
+        fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? 18
+        lineSpacing = try c.decodeIfPresent(Double.self, forKey: .lineSpacing) ?? 10
+        paragraphSpacing = try c.decodeIfPresent(Double.self, forKey: .paragraphSpacing) ?? 12
+        horizontalPadding = try c.decodeIfPresent(Double.self, forKey: .horizontalPadding) ?? 20
+        firstLineIndent = try c.decodeIfPresent(Int.self, forKey: .firstLineIndent) ?? 0
+        brightness = try c.decodeIfPresent(Double.self, forKey: .brightness) ?? 1.0
+        eyeProtection = try c.decodeIfPresent(Bool.self, forKey: .eyeProtection) ?? false
+        showChapterName = try c.decodeIfPresent(Bool.self, forKey: .showChapterName) ?? true
+        tapLayout = try c.decodeIfPresent(TapLayout.self, forKey: .tapLayout) ?? .nineGrid
+        nineGridActions = Self.normalized(try c.decodeIfPresent([TapAction].self, forKey: .nineGridActions), layout: .nineGrid)
+        leftRightActions = Self.normalized(try c.decodeIfPresent([TapAction].self, forKey: .leftRightActions), layout: .leftRightHalves)
+        topBottomActions = Self.normalized(try c.decodeIfPresent([TapAction].self, forKey: .topBottomActions), layout: .topBottomHalves)
+        thirdsActions = Self.normalized(try c.decodeIfPresent([TapAction].self, forKey: .thirdsActions), layout: .thirds)
+    }
+
+    private static func normalized(_ actions: [TapAction]?, layout: TapLayout) -> [TapAction] {
+        let fallback = TapLayout.defaultActions(for: layout)
+        guard var value = actions else { return fallback }
+        if value.count < layout.zoneCount {
+            value.append(contentsOf: fallback[value.count...])
+        } else if value.count > layout.zoneCount {
+            value = Array(value.prefix(layout.zoneCount))
+        }
+        return value
+    }
+
+    func actions(for layout: TapLayout) -> [TapAction] {
+        switch layout {
+        case .nineGrid: return nineGridActions
+        case .leftRightHalves: return leftRightActions
+        case .topBottomHalves: return topBottomActions
+        case .thirds: return thirdsActions
+        }
+    }
+
+    mutating func setActions(_ actions: [TapAction], for layout: TapLayout) {
+        let normalized = Self.normalized(actions, layout: layout)
+        switch layout {
+        case .nineGrid: nineGridActions = normalized
+        case .leftRightHalves: leftRightActions = normalized
+        case .topBottomHalves: topBottomActions = normalized
+        case .thirds: thirdsActions = normalized
+        }
+    }
 }

@@ -313,6 +313,13 @@ final class ReaderModel {
     }
 }
 
+private struct ReaderScrollMetrics: Equatable {
+    var progress: Double
+    var offset: CGFloat
+    var viewport: CGFloat
+    var maxOffset: CGFloat
+}
+
 struct ReaderView: View {
     let route: ReaderRoute
 
@@ -322,6 +329,10 @@ struct ReaderView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var model: ReaderModel
     @State private var password = ""
+    @State private var scrollPosition = ScrollPosition(edge: .top)
+    @State private var scrollOffset: CGFloat = 0
+    @State private var viewportHeight: CGFloat = 0
+    @State private var maxScrollOffset: CGFloat = 0
 
     init(route: ReaderRoute) {
         self.route = route
@@ -477,12 +488,23 @@ struct ReaderView: View {
                     .padding(.bottom, 132)
                 }
                 .scrollIndicators(.hidden)
-                .onScrollGeometryChange(for: Double.self) { geometry in
-                    let scrollable = max(geometry.contentSize.height - geometry.containerSize.height, 1)
+                .scrollPosition($scrollPosition)
+                .onScrollGeometryChange(for: ReaderScrollMetrics.self) { geometry in
+                    let maxOffset = max(geometry.contentSize.height - geometry.containerSize.height, 0)
                     let offset = geometry.contentOffset.y + geometry.contentInsets.top
-                    return min(max(Double(offset / scrollable), 0), 1)
+                    let scrollable = max(maxOffset, 1)
+                    let progress = min(max(Double(offset / scrollable), 0), 1)
+                    return ReaderScrollMetrics(
+                        progress: progress,
+                        offset: offset,
+                        viewport: geometry.containerSize.height,
+                        maxOffset: maxOffset
+                    )
                 } action: { _, newValue in
-                    model.updateProgress(newValue, store: store)
+                    scrollOffset = newValue.offset
+                    viewportHeight = newValue.viewport
+                    maxScrollOffset = newValue.maxOffset
+                    model.updateProgress(newValue.progress, store: store)
                 }
                 .onChange(of: model.content?.url) { _, _ in
                     let target = model.consumeScrollTarget()
@@ -493,19 +515,46 @@ struct ReaderView: View {
                 .simultaneousGesture(
                     SpatialTapGesture()
                         .onEnded { value in
-                            guard model.content != nil else { return }
-                            let x = value.location.x
-                            if x < geo.size.width * 0.28 {
-                                model.openPrevious(store: store)
-                            } else if x > geo.size.width * 0.72 {
-                                model.openNext(store: store)
-                            } else {
-                                model.showControls.toggle()
-                            }
+                            handleTap(at: value.location, in: geo.size)
                         },
                     including: model.showControls ? .none : .all
                 )
             }
+        }
+    }
+
+    private func handleTap(at location: CGPoint, in size: CGSize) {
+        guard model.content != nil else { return }
+        let layout = store.reader.tapLayout
+        let actions = store.reader.actions(for: layout)
+        let zone = layout.zone(for: location, in: size)
+        guard zone < actions.count else { return }
+        performTapAction(actions[zone])
+    }
+
+    private func performTapAction(_ action: TapAction) {
+        switch action {
+        case .previousChapter:
+            model.openPrevious(store: store)
+        case .nextChapter:
+            model.openNext(store: store)
+        case .previousPage:
+            scrollByPage(-1)
+        case .nextPage:
+            scrollByPage(1)
+        case .toggleControls:
+            model.showControls.toggle()
+        case .none:
+            break
+        }
+    }
+
+    private func scrollByPage(_ direction: Int) {
+        guard viewportHeight > 0 else { return }
+        let step = max(viewportHeight * 0.88, 120)
+        let target = min(max(scrollOffset + CGFloat(direction) * step, 0), maxScrollOffset)
+        withAnimation(.easeInOut(duration: 0.22)) {
+            scrollPosition.scrollTo(point: CGPoint(x: 0, y: target))
         }
     }
 
