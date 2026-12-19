@@ -16,8 +16,15 @@ struct ProfileView: View {
 
     private var displayName: String {
         if let name = profile?.name, !name.isEmpty { return name }
+        if let name = store.profile?.name, !name.isEmpty { return name }
         if store.isLoggedIn { return store.email ?? "ESJ 用户" }
         return "游客"
+    }
+
+    private var avatarURL: String {
+        if let url = profile?.avatarUrl, !url.isEmpty { return url }
+        if let url = store.profile?.avatarUrl, !url.isEmpty { return url }
+        return ""
     }
 
     var body: some View {
@@ -160,8 +167,8 @@ struct ProfileView: View {
 
     @ViewBuilder
     private var avatar: some View {
-        if let urlString = profile?.avatarUrl, !urlString.isEmpty {
-            CachedAvatarView(urlString: urlString, accent: store.palette.accent, size: 64)
+        if !avatarURL.isEmpty {
+            CachedAvatarView(urlString: avatarURL, accent: store.palette.accent, size: 64)
         } else {
             avatarPlaceholder
         }
@@ -337,11 +344,17 @@ struct ProfileView: View {
         guard store.isLoggedIn, !loading else { return }
         loading = true
         error = nil
+        let previousAvatar = avatarURL
         do {
-            let loaded = try await EsjzoneClient.shared.fetchProfile(auth: store.auth, forceRefresh: force)
+            var loaded = try await EsjzoneClient.shared.fetchProfile(auth: store.auth, forceRefresh: force)
+            if loaded.avatarUrl.isEmpty, !previousAvatar.isEmpty {
+                loaded.avatarUrl = previousAvatar
+            }
             profile = loaded
             store.profile = loaded
+            Diagnostics.log("Profile", "loaded force=\(force) avatarChanged=\(previousAvatar != loaded.avatarUrl) avatarEmpty=\(loaded.avatarUrl.isEmpty) url=\(URL(string: loaded.avatarUrl)?.path ?? "-")")
         } catch {
+            Diagnostics.log("Profile", "load failed force=\(force): \((error as? EsjError)?.localizedDescription ?? error.localizedDescription)")
             if profile == nil {
                 self.error = (error as? EsjError)?.localizedDescription ?? error.localizedDescription
             }

@@ -36,6 +36,7 @@ final class ImagePipeline: @unchecked Sendable {
     static let shared = ImagePipeline()
 
     private let cache = NSCache<NSString, UIImage>()
+    private let urlCache = NSCache<NSString, UIImage>()
     private let lock = NSLock()
     private var inFlight: [String: Task<UIImage?, Never>] = [:]
     private let session: URLSession
@@ -43,6 +44,8 @@ final class ImagePipeline: @unchecked Sendable {
     private init() {
         cache.countLimit = 240
         cache.totalCostLimit = 160 * 1024 * 1024
+        urlCache.countLimit = 240
+        urlCache.totalCostLimit = 160 * 1024 * 1024
         let config = URLSessionConfiguration.default
         config.urlCache = URLCache.shared
         config.requestCachePolicy = .returnCacheDataElseLoad
@@ -55,8 +58,23 @@ final class ImagePipeline: @unchecked Sendable {
         "\(url)#\(Int(max(1, maxPixel * scale)))"
     }
 
+    static func canonicalURLString(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if let url = URL(string: trimmed) {
+            return url.absoluteString
+        }
+        return trimmed.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? trimmed
+    }
+
     func cachedImage(for key: String) -> UIImage? {
         cache.object(forKey: key as NSString)
+    }
+
+    func cachedImage(forURL urlString: String) -> UIImage? {
+        let canonical = Self.canonicalURLString(urlString)
+        guard !canonical.isEmpty else { return nil }
+        return urlCache.object(forKey: canonical as NSString)
     }
 
     func image(url: URL, maxPixel: CGFloat) async -> UIImage? {
@@ -64,6 +82,7 @@ final class ImagePipeline: @unchecked Sendable {
         let pixel = max(1, maxPixel * scale)
         let key = Self.cacheKey(url: url.absoluteString, maxPixel: maxPixel, scale: scale)
         if let cached = cachedImage(for: key) { return cached }
+        if let cached = cachedImage(forURL: url.absoluteString) { return cached }
 
         let task: Task<UIImage?, Never> = lock.withLock {
             if let existing = inFlight[key] { return existing }
@@ -90,6 +109,7 @@ final class ImagePipeline: @unchecked Sendable {
         lock.withLock { inFlight[key] = nil }
         if let image = image {
             cache.setObject(image, forKey: key as NSString, cost: image.decodedByteCost)
+            urlCache.setObject(image, forKey: url.absoluteString as NSString, cost: image.decodedByteCost)
         }
         return image
     }
@@ -131,6 +151,15 @@ struct CachedAvatarView: View {
         return EsjzoneURL.resolve(trimmed)
     }
 
+    private var canonicalURL: String {
+        ImagePipeline.canonicalURLString(normalized)
+    }
+
+    private var cacheKey: String? {
+        guard !canonicalURL.isEmpty else { return nil }
+        return ImagePipeline.cacheKey(url: canonicalURL, maxPixel: size, scale: UIScreen.main.scale)
+    }
+
     var body: some View {
         ZStack {
             if let displayImage {
@@ -147,7 +176,7 @@ struct CachedAvatarView: View {
         .frame(width: size, height: size)
         .clipShape(Circle())
         .overlay(Circle().strokeBorder(accent.opacity(0.35), lineWidth: 2))
-        .task(id: "\(normalized)|\(store.lowDataMode)") {
+        .task(id: "\(canonicalURL)|\(store.lowDataMode)") {
             if store.lowDataMode {
                 image = nil
                 return
@@ -159,28 +188,38 @@ struct CachedAvatarView: View {
     private var displayImage: UIImage? {
         if store.lowDataMode { return nil }
         if let image { return image }
-        guard !normalized.isEmpty else { return nil }
-        let key = ImagePipeline.cacheKey(url: normalized, maxPixel: size, scale: UIScreen.main.scale)
-        return ImagePipeline.shared.cachedImage(for: key)
+        guard let key = cacheKey else { return nil }
+        if let cached = ImagePipeline.shared.cachedImage(for: key) { return cached }
+        return ImagePipeline.shared.cachedImage(forURL: canonicalURL)
     }
 
     @MainActor
     private func load() async {
-        let target = normalized
+        let target = canonicalURL
         guard !target.isEmpty, let url = URL(string: target) else { return }
         let key = ImagePipeline.cacheKey(url: target, maxPixel: size, scale: UIScreen.main.scale)
-        if let cached = ImagePipeline.shared.cachedImage(for: key) {
+        if let cached = ImagePipeline.shared.cachedImage(for: key) ?? ImagePipeline.shared.cachedImage(forURL: target) {
             image = cached
             loadedURL = target
+            Diagnostics.log("Avatar", "cache hit \(url.path)")
             return
         }
         if loadedURL != target {
+            let samePath = !loadedURL.isEmpty && URL(string: loadedURL)?.path == url.path
             loadedURL = target
-            image = nil
+            if !samePath {
+                image = nil
+            }
+            Diagnostics.log("Avatar", "cache miss \(url.path) samePath=\(samePath)")
         }
         let loaded = await ImagePipeline.shared.image(url: url, maxPixel: size)
         if Task.isCancelled { return }
-        image = loaded
+        if let loaded {
+            image = loaded
+        } else if image == nil {
+            image = nil
+        }
+        Diagnostics.log("Avatar", "loaded \(url.path) ok=\(loaded != nil)")
     }
 }
 

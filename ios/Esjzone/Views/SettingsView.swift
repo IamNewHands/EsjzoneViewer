@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(AppStore.self) private var store
+    @State private var diagnostics = Diagnostics.shared
     @State private var cacheSize: Int64 = 0
     @State private var confirmClearCache = false
     @State private var confirmLogout = false
@@ -142,6 +143,18 @@ struct SettingsView: View {
                 }
                 NavigationLink(value: AppRoute.downloads) {
                     Label("离线下载", systemImage: "arrow.down.circle")
+                }
+            }
+
+            Section(header: Text(store.convert("诊断"))) {
+                NavigationLink(value: AppRoute.diagnostics) {
+                    HStack {
+                        Label("诊断日志", systemImage: "stethoscope")
+                        Spacer()
+                        Text(store.convert(diagnostics.enabled ? "记录中" : "已关闭"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
 

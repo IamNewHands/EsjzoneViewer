@@ -190,8 +190,8 @@ final class EsjzoneClient: @unchecked Sendable {
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
         config.httpCookieAcceptPolicy = .never
-        config.timeoutIntervalForRequest = 18
-        config.timeoutIntervalForResource = 40
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 90
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.urlCache = nil
         config.httpMaximumConnectionsPerHost = 6
@@ -232,15 +232,24 @@ final class EsjzoneClient: @unchecked Sendable {
 
     private func perform(_ request: URLRequest) async throws -> (Data, HTTPURLResponse, [String: String]) {
         let collector = RedirectCookieCollector(cookieHeader: request.value(forHTTPHeaderField: "Cookie") ?? "")
+        let started = Date()
+        let method = request.httpMethod ?? "GET"
+        let path = request.url?.path ?? ""
         do {
             let (data, response) = try await session.data(for: request, delegate: collector)
             guard let http = response as? HTTPURLResponse else { throw EsjError.network("服务器响应无效") }
+            let elapsed = Int(Date().timeIntervalSince(started) * 1000)
+            Diagnostics.log("Net", "\(method) \(path) -> \(http.statusCode) \(elapsed)ms \(data.count)B")
             return (data, http, collector.takeCollected())
         } catch let error as EsjError {
+            let elapsed = Int(Date().timeIntervalSince(started) * 1000)
+            Diagnostics.log("Net", "\(method) \(path) FAILED \(elapsed)ms \(error.localizedDescription)")
             throw error
         } catch let error as URLError where error.code == .cancelled {
             throw CancellationError()
         } catch {
+            let elapsed = Int(Date().timeIntervalSince(started) * 1000)
+            Diagnostics.log("Net", "\(method) \(path) FAILED \(elapsed)ms \(error.localizedDescription)")
             throw EsjError.network(error.localizedDescription)
         }
     }
@@ -332,11 +341,11 @@ final class EsjzoneClient: @unchecked Sendable {
 
     // MARK: - Low-level requests
 
-    private func fetchHTML(url: String, kind: PageKind) async throws -> String {
+    private func fetchHTML(url: String, kind: PageKind, timeout: TimeInterval = 30) async throws -> String {
         guard let parsed = URL(string: url) else { throw EsjError.invalidURL }
         var request = URLRequest(url: parsed)
         request.httpMethod = "GET"
-        request.timeoutInterval = 18
+        request.timeoutInterval = timeout
         var headers = baseHeaders()
         let cookieHeader = cookieHeader(for: parsed)
         if !cookieHeader.isEmpty { headers["Cookie"] = cookieHeader }
@@ -425,7 +434,8 @@ final class EsjzoneClient: @unchecked Sendable {
         url: String,
         maxAge: TimeInterval,
         forceRefresh: Bool = false,
-        kind: PageKind = .generic
+        kind: PageKind = .generic,
+        timeout: TimeInterval = 30
     ) async throws -> String {
         let resolved = EsjzoneURL.resolve(url, base: EsjzoneURL.baseForSession(auth))
         guard !resolved.isEmpty else { throw EsjError.invalidURL }
@@ -439,7 +449,7 @@ final class EsjzoneClient: @unchecked Sendable {
             stale = staleBody
         }
         do {
-            let body = try await fetchHTML(url: resolved, kind: kind)
+            let body = try await fetchHTML(url: resolved, kind: kind, timeout: timeout)
             PageCache.shared.write(key: key, body: body)
             return body
         } catch let error as EsjError {
@@ -553,12 +563,12 @@ final class EsjzoneClient: @unchecked Sendable {
         return data
     }
 
-    func enrichWeeklyPopular(auth: AuthContext, item: WeeklyPopular) async -> WeeklyPopular? {
+    func enrichWeeklyPopular(auth: AuthContext, item: WeeklyPopular) async throws -> WeeklyPopular {
         let base = EsjzoneURL.baseForSession(auth)
         let url = EsjzoneURL.resolve(item.url, base: base)
-        guard !url.isEmpty,
-              let html = try? await getPage(auth: auth, url: url, maxAge: PageCacheTTL.detail, kind: .detail),
-              let doc = HTMLParsers.parseDocument(html, baseURL: url) else { return nil }
+        guard !url.isEmpty else { throw EsjError.invalidURL }
+        let html = try await getPage(auth: auth, url: url, maxAge: PageCacheTTL.detail, kind: .detail)
+        guard let doc = HTMLParsers.parseDocument(html, baseURL: url) else { throw EsjError.parse("详情解析失败") }
         let detail = doc.q1(".book-detail") ?? doc.body()
         var preview = ""
         if let element = doc.q1(".book-description, #description, .description, [data-description]") {
@@ -591,9 +601,9 @@ final class EsjzoneClient: @unchecked Sendable {
         }
         enriched.descriptionPreview = preview
         enriched.type = type
-        enriched.views = views
-        enriched.likes = likes
-        enriched.isAdult = tags.contains { $0.lowercased() == "r18" }
+        if views > 0 { enriched.views = views }
+        if likes > 0 { enriched.likes = likes }
+        enriched.isAdult = item.isAdult || tags.contains { $0.lowercased() == "r18" }
         if let author = author, !author.isEmpty { enriched.author = author }
         if let name = name, !name.isEmpty { enriched.name = name }
         enriched.enriched = true
@@ -904,6 +914,7 @@ final class EsjzoneClient: @unchecked Sendable {
             let message = stringValue(payload["msg"]).nonEmpty ?? "点赞失败"
             throw EsjError.parse(message)
         }
+        PageCache.shared.remove(key: pageCacheKey(auth: auth, url: resolved))
         return intValue(payload["likes"]) ?? 0
     }
 
@@ -1186,11 +1197,23 @@ final class EsjzoneClient: @unchecked Sendable {
     func fetchAccountItems(auth: AuthContext, kind: AccountListKind, forceRefresh: Bool = false) async throws -> [AccountListItem] {
         let base = EsjzoneURL.baseForSession(auth)
         let url = EsjzoneURL.resolve(kind.path, base: base)
-        let html = try await getPage(auth: auth, url: url, maxAge: PageCacheTTL.accountList, forceRefresh: forceRefresh, kind: .account)
-        if kind == .messages {
-            return HTMLParsers.parseMessageConversations(html, baseURL: url)
+        let started = Date()
+        do {
+            let html = try await getPage(auth: auth, url: url, maxAge: PageCacheTTL.accountList, forceRefresh: forceRefresh, kind: .account, timeout: 60)
+            let items: [AccountListItem]
+            if kind == .messages {
+                items = HTMLParsers.parseMessageConversations(html, baseURL: url)
+            } else {
+                items = HTMLParsers.parseAccountItems(html, baseURL: url)
+            }
+            let elapsed = Int(Date().timeIntervalSince(started) * 1000)
+            Diagnostics.log("Account", "\(kind.rawValue) loaded \(items.count) items \(elapsed)ms html=\(html.count)")
+            return items
+        } catch {
+            let elapsed = Int(Date().timeIntervalSince(started) * 1000)
+            Diagnostics.log("Account", "\(kind.rawValue) failed \(elapsed)ms: \(error.localizedDescription)")
+            throw error
         }
-        return HTMLParsers.parseAccountItems(html, baseURL: url)
     }
 
     func fetchPrivateMessageThread(auth: AuthContext, chatDataID: String, targetName: String = "", pageURL: String? = nil) async throws -> MessageThread {

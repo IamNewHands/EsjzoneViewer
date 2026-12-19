@@ -238,7 +238,10 @@ struct NovelDetailView: View {
         if !detail.tags.isEmpty {
             FlowLayout(spacing: 8) {
                 ForEach(detail.tags, id: \.self) { tag in
-                    TagPill(text: store.convert(tag), color: store.palette.accent)
+                    NavigationLink(value: AppRoute.searchTag(keyword: tag)) {
+                        TagPill(text: store.convert(tag), color: store.palette.accent)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, 4)

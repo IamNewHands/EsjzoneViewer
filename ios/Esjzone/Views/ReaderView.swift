@@ -336,24 +336,25 @@ final class ReaderModel {
         )
     }
 
-    func like(store: AppStore) async {
+    func toggleLike(store: AppStore) async {
         guard store.isLoggedIn else {
             store.showToast("请先登录后点赞")
             return
         }
         guard !likeBusy else { return }
-        if isLiked {
-            store.showToast("已点赞过本章")
-            return
-        }
         likeBusy = true
         defer { likeBusy = false }
+        let targetURL = content?.url ?? chapter.url
+        let wasLiked = isLiked
+        Diagnostics.log("Reader", "like toggle start liked=\(wasLiked) likes=\(likes)")
         do {
-            let count = try await EsjzoneClient.shared.likeChapter(auth: store.auth, chapterURL: content?.url ?? chapter.url)
+            let count = try await EsjzoneClient.shared.likeChapter(auth: store.auth, chapterURL: targetURL)
             likes = count
-            isLiked = true
-            store.showToast("已点赞")
+            isLiked = !wasLiked
+            Diagnostics.log("Reader", "like toggle success liked=\(isLiked) likes=\(likes)")
+            store.showToast(isLiked ? "已点赞" : "已取消点赞")
         } catch {
+            Diagnostics.log("Reader", "like toggle failed: \((error as? EsjError)?.localizedDescription ?? error.localizedDescription)")
             store.showToast((error as? EsjError)?.localizedDescription ?? error.localizedDescription)
         }
     }
@@ -747,8 +748,7 @@ struct ReaderView: View {
     private var speechBar: some View {
         HStack(spacing: 10) {
             Button {
-                autoSpeakNext = false
-                speech.toggle(blocks: model.content?.blocks ?? [])
+                toggleSpeech()
             } label: {
                 Label(speechButtonTitle, systemImage: speechButtonIcon)
                     .font(.subheadline.weight(.semibold))
@@ -762,6 +762,7 @@ struct ReaderView: View {
                 Button {
                     autoSpeakNext = false
                     speech.stop()
+                    Diagnostics.log("Speech", "stop tapped")
                 } label: {
                     Label("停止", systemImage: "stop.fill")
                         .font(.subheadline.weight(.semibold))
@@ -771,6 +772,13 @@ struct ReaderView: View {
                 .buttonStyle(.glass)
             }
         }
+    }
+
+    private func toggleSpeech() {
+        autoSpeakNext = false
+        let blocks = model.content?.blocks ?? []
+        Diagnostics.log("Speech", "toggle tapped speaking=\(speech.isSpeaking) paused=\(speech.isPaused) blocks=\(blocks.count)")
+        speech.toggle(blocks: blocks)
     }
 
     private var speechButtonTitle: String {
@@ -896,6 +904,17 @@ struct ReaderView: View {
             .frame(maxWidth: 220)
             .glassEffect(.regular, in: Capsule())
             Spacer()
+            Button {
+                toggleSpeech()
+            } label: {
+                Image(systemName: speechButtonIcon)
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: Circle())
+            .accessibilityLabel(speechButtonTitle)
             GlassCircleButton(systemName: "list.bullet") {
                 model.showTOC = true
             }
@@ -915,7 +934,7 @@ struct ReaderView: View {
                 }
                 Spacer()
                 Button {
-                    Task { await model.like(store: store) }
+                    Task { await model.toggleLike(store: store) }
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: model.isLiked ? "hand.thumbsup.fill" : "hand.thumbsup")
@@ -932,7 +951,7 @@ struct ReaderView: View {
                 .buttonStyle(.plain)
                 .disabled(model.likeBusy)
                 .glassEffect(.regular.interactive(), in: Capsule())
-                .accessibilityLabel("点赞本章")
+                .accessibilityLabel(model.isLiked ? "取消点赞" : "点赞本章")
                 GlassCircleButton(systemName: isCurrentBookmarked ? "bookmark.fill" : "bookmark") {
                     let added = model.toggleBookmark(store: store)
                     store.showToast(added ? "已添加书签" : "已移除书签")

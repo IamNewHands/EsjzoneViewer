@@ -47,8 +47,12 @@ struct RouteDestinationView: View {
             NovelListView(category: category, sort: sort, title: title)
         case .search:
             SearchView()
+        case .searchTag(let keyword):
+            SearchView(initialKeyword: keyword)
         case .settings:
             SettingsView()
+        case .diagnostics:
+            DiagnosticsView()
         case .downloads:
             DownloadsView()
         case .bookmarks:

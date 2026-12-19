@@ -441,7 +441,9 @@ enum AppRoute: Hashable {
     case reader(ReaderRoute)
     case list(category: Int, sort: Int, title: String)
     case search
+    case searchTag(keyword: String)
     case settings
+    case diagnostics
     case downloads
     case bookmarks
     case stats

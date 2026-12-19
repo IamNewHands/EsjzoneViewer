@@ -37,10 +37,14 @@ final class HomeModel {
         error = nil
         do {
             let loaded = try await EsjzoneClient.shared.fetchHome(auth: store.auth, forceRefresh: force)
-            data = loaded
-            saveSnapshot(loaded)
+            let merged = Self.mergeWeeklyPopular(loaded, cached: data?.weeklyPopular ?? [])
+            data = merged
+            saveSnapshot(merged)
+            let covers = merged.weeklyPopular.filter { !$0.coverUrl.isEmpty }.count
+            Diagnostics.log("Home", "loaded popular=\(merged.weeklyPopular.count) covers=\(covers)")
             await enrichCarousel(store: store)
         } catch {
+            Diagnostics.log("Home", "load failed: \((error as? EsjError)?.localizedDescription ?? error.localizedDescription)")
             if data == nil {
                 self.error = (error as? EsjError)?.localizedDescription ?? error.localizedDescription
             }
@@ -48,58 +52,56 @@ final class HomeModel {
         isLoading = false
     }
 
+    private static func carouselKey(_ url: String) -> String {
+        if let id = EsjzoneURL.novelId(from: url), !id.isEmpty { return "id:\(id)" }
+        return "url:" + EsjzoneURL.canonicalCacheURL(EsjzoneURL.resolve(url))
+    }
+
+    private static func mergeWeeklyPopular(_ loaded: HomeData, cached: [WeeklyPopular]) -> HomeData {
+        guard !cached.isEmpty else { return loaded }
+        var byKey: [String: WeeklyPopular] = [:]
+        for item in cached {
+            byKey[carouselKey(item.url)] = item
+        }
+        var copy = loaded
+        copy.weeklyPopular = loaded.weeklyPopular.map { item in
+            guard let old = byKey[carouselKey(item.url)] else { return item }
+            var merged = item
+            if merged.coverUrl.isEmpty { merged.coverUrl = old.coverUrl }
+            if merged.descriptionPreview.isEmpty { merged.descriptionPreview = old.descriptionPreview }
+            if merged.type.isEmpty { merged.type = old.type }
+            if merged.views == 0 { merged.views = old.views }
+            if merged.likes == 0 { merged.likes = old.likes }
+            merged.isAdult = merged.isAdult || old.isAdult
+            if merged.author == nil || merged.author?.isEmpty == true { merged.author = old.author }
+            if !merged.coverUrl.isEmpty { merged.enriched = true }
+            return merged
+        }
+        return copy
+    }
+
     private func enrichCarousel(store: AppStore) async {
         guard let current = data else { return }
         let targets = Array(current.weeklyPopular.prefix(5).filter {
-            ($0.coverUrl.isEmpty || !$0.enriched) && !enrichedURLs.contains($0.url)
+            ($0.coverUrl.isEmpty || $0.descriptionPreview.isEmpty || !$0.enriched) && !enrichedURLs.contains($0.url)
         })
         if targets.isEmpty { return }
-        for item in targets {
-            enrichedURLs.insert(item.url)
-        }
         let auth = store.auth
-        let results = await withTaskGroup(of: WeeklyPopular?.self) { group in
-            for item in targets {
-                group.addTask {
-                    guard let detail = try? await EsjzoneClient.shared.fetchNovelDetail(auth: auth, url: item.url, name: item.name) else {
-                        return nil
-                    }
-                    var enriched = item
-                    if !detail.coverUrl.isEmpty { enriched.coverUrl = detail.coverUrl }
-                    if !detail.name.isEmpty { enriched.name = detail.name }
-                    if !detail.author.isEmpty { enriched.author = detail.author }
-                    if !detail.type.isEmpty { enriched.type = detail.type }
-                    if detail.views > 0 { enriched.views = detail.views }
-                    if detail.likes > 0 { enriched.likes = detail.likes }
-                    enriched.isAdult = item.isAdult || detail.isAdult
-                    var preview = detail.descriptionText
-                        .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if preview.count > 100 {
-                        preview = String(preview.prefix(99)) + "…"
-                    }
-                    if !preview.isEmpty { enriched.descriptionPreview = preview }
-                    enriched.enriched = true
-                    return enriched
-                }
-            }
-            var collected: [WeeklyPopular] = []
-            while let result = await group.next() {
-                if let result = result { collected.append(result) }
-            }
-            return collected
-        }
-        guard !results.isEmpty, var latest = self.data else { return }
-        var changed = false
-        for enriched in results {
-            if let index = latest.weeklyPopular.firstIndex(where: { $0.url == enriched.url }) {
+        for item in targets {
+            guard !Task.isCancelled else { return }
+            enrichedURLs.insert(item.url)
+            do {
+                let enriched = try await EsjzoneClient.shared.enrichWeeklyPopular(auth: auth, item: item)
+                guard var latest = self.data,
+                      let index = latest.weeklyPopular.firstIndex(where: { $0.url == item.url }) else { continue }
                 latest.weeklyPopular[index] = enriched
-                changed = true
+                self.data = latest
+                saveSnapshot(latest)
+                Diagnostics.log("Home", "carousel enriched #\(item.rank) cover=\(!enriched.coverUrl.isEmpty) preview=\(!enriched.descriptionPreview.isEmpty)")
+            } catch {
+                enrichedURLs.remove(item.url)
+                Diagnostics.log("Home", "carousel enrich #\(item.rank) failed: \((error as? EsjError)?.localizedDescription ?? error.localizedDescription)")
             }
-        }
-        if changed {
-            self.data = latest
-            saveSnapshot(latest)
         }
     }
 }

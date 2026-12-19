@@ -7,16 +7,22 @@ struct SearchOption: Identifiable, Hashable {
 
 struct SearchView: View {
     @Environment(AppStore.self) private var store
-    @State private var keyword = ""
+    @State private var keyword: String
     @State private var category = 0
     @State private var sort = 1
-    @State private var submitted = false
+    @State private var submitted: Bool
     @State private var layout: LayoutMode = .grid
     @State private var model = PagedNovelModel(source: .search(keyword: "", category: 0, sort: 1))
 
     private enum LayoutMode {
         case grid
         case list
+    }
+
+    init(initialKeyword: String = "") {
+        let trimmed = initialKeyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        _keyword = State(initialValue: trimmed)
+        _submitted = State(initialValue: !trimmed.isEmpty)
     }
 
     private let categories: [SearchOption] = [
@@ -67,6 +73,11 @@ struct SearchView: View {
                         Image(systemName: layout == .grid ? "list.bullet" : "square.grid.2x2")
                     }
                 }
+            }
+        }
+        .task {
+            if submitted && !model.loaded && model.items.isEmpty {
+                performSearch(force: true)
             }
         }
     }

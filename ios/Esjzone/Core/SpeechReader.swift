@@ -32,14 +32,19 @@ final class SpeechReader {
 
     func speak(blocks: [ReaderBlock]) {
         let text = Self.plainText(from: blocks)
-        guard !text.isEmpty else { return }
+        Diagnostics.log("Speech", "speak blocks=\(blocks.count) chars=\(text.count)")
+        guard !text.isEmpty else {
+            Diagnostics.log("Speech", "speak skipped: empty text")
+            return
+        }
         stopRequested = true
         synthesizer.stopSpeaking(at: .immediate)
         configureSession()
         stopRequested = false
         pendingUtterances = 0
         let voice = AVSpeechSynthesisVoice(language: "zh-CN") ?? AVSpeechSynthesisVoice(language: "zh-TW")
-        for chunk in Self.chunks(from: text) {
+        let chunks = Self.chunks(from: text)
+        for chunk in chunks {
             let utterance = AVSpeechUtterance(string: chunk)
             utterance.voice = voice
             utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.92
@@ -50,12 +55,14 @@ final class SpeechReader {
         }
         isSpeaking = true
         isPaused = false
+        Diagnostics.log("Speech", "started chunks=\(chunks.count) voice=\(voice?.name ?? "none")")
     }
 
     func pause() {
         guard isSpeaking, !isPaused else { return }
         if synthesizer.pauseSpeaking(at: .word) {
             isPaused = true
+            Diagnostics.log("Speech", "paused")
         }
     }
 
@@ -63,6 +70,7 @@ final class SpeechReader {
         guard isSpeaking, isPaused else { return }
         if synthesizer.continueSpeaking() {
             isPaused = false
+            Diagnostics.log("Speech", "resumed")
         }
     }
 
@@ -72,6 +80,7 @@ final class SpeechReader {
         pendingUtterances = 0
         isSpeaking = false
         isPaused = false
+        Diagnostics.log("Speech", "stopped")
     }
 
     fileprivate func handleUtteranceFinished() {
@@ -80,6 +89,7 @@ final class SpeechReader {
         guard pendingUtterances == 0 else { return }
         isSpeaking = false
         isPaused = false
+        Diagnostics.log("Speech", "chapter finished")
         onFinishChapter?()
     }
 

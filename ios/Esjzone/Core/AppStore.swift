@@ -258,7 +258,6 @@ final class AppStore {
             copyDay.novels = visibleCards(day.novels)
             return copyDay
         }.filter { !$0.novels.isEmpty }
-        copy.weeklyPopular = data.weeklyPopular.filter { !isNovelHidden(url: $0.url) }
         return copy
     }
 
