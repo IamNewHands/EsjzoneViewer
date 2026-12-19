@@ -39,14 +39,14 @@ enum ContentParser {
     }
 
     static func hasBlockDescendants(_ element: Element) -> Bool {
-        element.childNodes.contains { containsBlock($0) }
+        element.getChildNodes().contains { containsBlock($0) }
     }
 
     private static func containsBlock(_ node: Node) -> Bool {
         if let element = node as? Element {
             if isBlock(element) { return true }
             if ignoredTags.contains(element.tagLower()) { return false }
-            return element.childNodes.contains { containsBlock($0) }
+            return element.getChildNodes().contains { containsBlock($0) }
         }
         return false
     }
@@ -154,7 +154,7 @@ private struct BlockBuilder {
     var pendingBreak = false
 
     mutating func visitChildren(of element: Element, styles: InlineStyle, alignment: String?) {
-        for node in element.childNodes {
+        for node in element.getChildNodes() {
             visit(node: node, styles: styles, alignment: alignment)
         }
     }
@@ -202,13 +202,13 @@ private struct BlockBuilder {
                     visitChildren(of: summary, styles: summaryStyles, alignment: elementAlignment)
                     flush()
                 }
-                for child in element.childNodes {
+                for child in element.getChildNodes() {
                     if let childElement = child as? Element, childElement.tagLower() == "summary" { continue }
                     visit(node: child, styles: styles, alignment: elementAlignment)
                 }
                 emitDivider()
             } else {
-                for child in element.childNodes {
+                for child in element.getChildNodes() {
                     visit(node: child, styles: styles, alignment: elementAlignment)
                 }
             }
@@ -248,7 +248,7 @@ private struct BlockBuilder {
     mutating func appendRuby(_ ruby: Element, styles: InlineStyle) {
         var baseText = ""
         func collect(_ element: Element) {
-            for node in element.childNodes {
+            for node in element.getChildNodes() {
                 if let textNode = node as? TextNode {
                     baseText += textNode.getWholeText()
                 } else if let child = node as? Element {

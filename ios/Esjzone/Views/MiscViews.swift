@@ -58,7 +58,7 @@ struct SystemMessagesView: View {
             items = try await EsjzoneClient.shared.fetchSystemMessages(auth: store.auth, forceRefresh: force)
             loaded = true
         } catch {
-            error = (error as? EsjError)?.localizedDescription ?? error.localizedDescription
+            self.error = (error as? EsjError)?.localizedDescription ?? error.localizedDescription
         }
         loading = false
     }

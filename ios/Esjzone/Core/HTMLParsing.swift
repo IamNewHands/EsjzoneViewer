@@ -31,32 +31,19 @@ extension Element {
     func tagLower() -> String { tagName().lowercased() }
     func parentEl() -> Element? { parent() as? Element }
 
-    func parents() -> [Element] {
-        var result: [Element] = []
-        var current = parent()
-        while let element = current as? Element {
-            result.append(element)
-            current = element.parent()
-        }
-        return result
-    }
-
     func childrenArray() -> [Element] { children().array() }
     func hasClassT(_ name: String) -> Bool { hasClass(name) }
 }
 
 extension Document {
-    func q(_ css: String) -> [Element] {
-        ((try? select(css))?.array()) ?? []
-    }
-
-    func q1(_ css: String) -> Element? {
-        (try? select(css))?.first()
-    }
-
     func byId(_ id: String) -> Element? {
         try? getElementById(id)
     }
+}
+
+func nonEmptyString(_ value: String?) -> String? {
+    guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+    return trimmed
 }
 
 // MARK: - Card parsing
@@ -172,9 +159,9 @@ enum HTMLParsers {
             likes: likes ?? 0,
             isAdult: r18 || card.q1(".product-badge.top") != nil,
             latestTitle: latestText?.isEmpty == false ? latestText : nil,
-            latestUrl: latestLink?.attrT("href").nonEmpty,
-            author: isList ? authorLink?.txt().nonEmpty : nil,
-            authorUrl: isList ? authorLink?.attrT("href").nonEmpty : nil,
+            latestUrl: nonEmptyString(latestLink?.attrT("href")),
+            author: isList ? nonEmptyString(authorLink?.txt()) : nil,
+            authorUrl: isList ? nonEmptyString(authorLink?.attrT("href")) : nil,
             words: isList ? statCount(stats, iconSelector: ".icon-file-text, [class*='icon-file-text'], [class*='feather-file-text'], [data-feather='file-text'], [data-icon='file-text']") : nil,
             articleCount: isList ? statCount(stats, iconSelector: ".icon-feather, [class*='icon-feather'], [class*='feather-feather'], [data-feather='feather'], [data-icon='feather']") : nil,
             discussionCount: isList ? statCount(stats, iconSelector: ".icon-message-square, [class*='icon-message-square'], [class*='feather-message-square'], [data-feather='message-square'], [data-icon='message-square']") : nil
@@ -210,7 +197,7 @@ enum HTMLParsers {
     }
 
     private static func directSiblingCount(icon: Element, block: Element) -> Int? {
-        let nodes = block.childNodes
+        let nodes = block.getChildNodes()
         guard let index = nodes.firstIndex(where: { $0 === icon }) else { return nil }
         for step in 1...3 {
             let nextIndex = index + step
@@ -400,7 +387,7 @@ enum HTMLParsers {
         let likes = Int((doc.q1("#favorite, .book-detail [data-field='likes'], .book-detail .book-likes")?.txt() ?? "0").filter { $0.isNumber }) ?? 0
         let words = Int((doc.q1("#txt, .book-detail [data-field='words'], .book-detail .book-words")?.txt() ?? "0").filter { $0.isNumber }) ?? 0
         let detailInfo = doc.q1(".book-detail")
-        let resolvedName = (detailInfo?.q1("h2")?.txt()).nonEmpty ?? fallbackName
+        let resolvedName = nonEmptyString(detailInfo?.q1("h2")?.txt()) ?? fallbackName
         let type = stripDetailLabel(detailInfo?.q1("ul li[data-field='type'], ul li")?.txt() ?? "")
         let author = detailInfo?.q1("ul li a[href^='/tags/'], a[href^='/tags/']")?.txt() ?? ""
         let forumRaw = doc.q1(".book-detail a.btn-forum, a.btn-forum, .book-detail a[href*='/forum/'][href$='/']")?.attrT("href") ?? ""
@@ -492,7 +479,7 @@ enum HTMLParsers {
             let hasDataTitle = anchor.hasAttr("data-title")
             if !hasDataTitle && !lower.contains("/forum/") { return nil }
             let dataTitle = anchor.attrT("data-title")
-            let title = !dataTitle.isEmpty ? dataTitle : (anchor.q1("p")?.txt().nonEmpty ?? anchor.txt())
+            let title = !dataTitle.isEmpty ? dataTitle : (nonEmptyString(anchor.q1("p")?.txt()) ?? anchor.txt())
             if title.isEmpty { return nil }
             let isHistory = anchor.hasClass("active") || anchor.q1(".active") != nil
             let resolved = EsjzoneURL.resolve(href, base: baseURL)
@@ -652,16 +639,16 @@ enum HTMLParsers {
             let content = element.q1(".comment-text, .comment-content")
             let author = element.q1(".comment-header a[href*='/my/profile'], .comment-title a[href*='/my/profile']")
                 ?? element.q1(".comment-header a, .comment-title a")
-            let authorURL = author?.absURL("href").nonEmpty
+            let authorURL = nonEmptyString(author?.absURL("href"))
             let avatar = element.q1(".comment-author-ava .lazyload-author-ava, .comment-header img, .comment-title img, .comment-author img, img.avatar, [data-avatar], .lazyload-author-ava")
             let avatarURL = resolveCommentImageURL(avatar, baseURL: baseURL)
             let contentText = content?.txt() ?? ""
-            let quoted = element.q1(".comment-body > blockquote")?.txt().nonEmpty
+            let quoted = nonEmptyString(element.q1(".comment-body > blockquote")?.txt())
             let rawID = element.id().replacingOccurrences(of: "comment-", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
             let id = rawID.isEmpty ? "\(abs(contentText.hashValue))-\(comments.count)" : rawID
             if !seen.insert(id).inserted { continue }
-            let authorName = element.q1(".comment-header .comment-title")?.txt().nonEmpty ?? author?.txt().nonEmpty
-            let floor = element.q1(".comment-floor")?.txt().nonEmpty
+            let authorName = nonEmptyString(element.q1(".comment-header .comment-title")?.txt()) ?? nonEmptyString(author?.txt())
+            let floor = nonEmptyString(element.q1(".comment-floor")?.txt())
             let createdAt = resolveCommentTimestamp(element)
             comments.append(Comment(
                 id: id,
@@ -723,7 +710,7 @@ enum HTMLParsers {
         guard let doc = parseDocument(html, baseURL: baseURL) else {
             return UserProfile(name: "User")
         }
-        let name = doc.q1("aside h4, form.form-edit h4, .profile-username, [data-profile-username]")?.txt().nonEmpty ?? "User"
+        let name = nonEmptyString(doc.q1("aside h4, form.form-edit h4, .profile-username, [data-profile-username]")?.txt()) ?? "User"
         let avatarElement = doc.q1("aside img, .profile-avatar, [data-profile-avatar], img[data-avatar]")
         var avatarRaw = avatarElement?.attrT("data-src") ?? ""
         if avatarRaw.isEmpty { avatarRaw = avatarElement?.attrT("src") ?? "" }
@@ -747,7 +734,7 @@ enum HTMLParsers {
             }
         }
 
-        var level: String? = doc.q1(".profile-level, [data-profile-level], [data-level], .user-level")?.txt().nonEmpty
+        var level: String? = nonEmptyString(doc.q1(".profile-level, [data-profile-level], [data-level], .user-level")?.txt())
         if level == nil {
             for text in cardTexts {
                 if let raw = firstMatch(in: text, pattern: "(?i)([A-Za-z]{1,4}\\s*[級级]\\s*(?:Lv\\.?\\s*\\d+|Max))") {
@@ -826,7 +813,7 @@ enum HTMLParsers {
                 title: title,
                 url: EsjzoneURL.resolve(href, base: url),
                 latestTitle: latestTitle.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty,
-                latestUrl: latest?.q1("a")?.attrT("href").nonEmpty.map { EsjzoneURL.resolve($0, base: url) },
+                latestUrl: nonEmptyString(latest?.q1("a")?.attrT("href")).map { EsjzoneURL.resolve($0, base: url) },
                 lastViewedTitle: watchedTitle.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty,
                 updatedAt: updatedAt.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
             ))
@@ -844,7 +831,7 @@ enum HTMLParsers {
         var items: [CloudHistory] = []
         var seen = Set<String>()
         for row in doc.q("table.table tr, tr.view-log") {
-            let vid = row.q1(".view-del[data-id]")?.attrT("data-id").nonEmpty
+            let vid = nonEmptyString(row.q1(".view-del[data-id]")?.attrT("data-id"))
                 ?? (row.id().hasPrefix("view_") ? String(row.id().dropFirst(5)) : "")
             guard let novelLink = row.q1(".view-log h5 a[href*='/detail/'], h5 a[href*='/detail/']"),
                   let chapterLink = row.q1(".book-ep a[href*='/forum/'], a[href*='/forum/']") else { continue }
@@ -871,7 +858,7 @@ enum HTMLParsers {
         if rows.isEmpty { rows = doc.q("table.table > tbody > tr") }
         var items: [SystemMessage] = []
         for row in rows {
-            guard let title = row.q1("td > h5.product-title, h5.product-title")?.txt().nonEmpty else { continue }
+            guard let title = nonEmptyString(row.q1("td > h5.product-title, h5.product-title")?.txt()) else { continue }
             let date = (row.q1("div.book-ep > span") ?? row.q1("div.book-ep"))?.txt() ?? ""
             items.append(SystemMessage(title: title, date: date))
         }
