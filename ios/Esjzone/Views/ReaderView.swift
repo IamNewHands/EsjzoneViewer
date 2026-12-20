@@ -1039,15 +1039,18 @@ struct ReaderView: View {
         guard let scrollView = scrollProbe.scrollView else { return nil }
         let bounds = scrollView.bounds
         guard bounds.width > 0, bounds.height > 0 else { return nil }
+        // 翻页浮层位于安全区内，快照同样只截取安全区可见范围，避免缩放导致段间距与文字跳动
+        let visible = bounds.inset(by: scrollView.safeAreaInsets)
+        guard visible.width > 0, visible.height > 0 else { return nil }
         let format = UIGraphicsImageRendererFormat()
         format.scale = min(UIScreen.main.scale, 2)
         format.opaque = true
         let fillColor = UIColor(background).resolvedColor(with: scrollView.traitCollection)
-        let renderer = UIGraphicsImageRenderer(bounds: bounds, format: format)
+        let renderer = UIGraphicsImageRenderer(bounds: visible, format: format)
         return renderer.image { context in
             fillColor.setFill()
-            context.fill(bounds)
-            scrollView.drawHierarchy(in: bounds, afterScreenUpdates: afterUpdates)
+            context.fill(visible)
+            scrollView.drawHierarchy(in: visible, afterScreenUpdates: afterUpdates)
         }
     }
 
