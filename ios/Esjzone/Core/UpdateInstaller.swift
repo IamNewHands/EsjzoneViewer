@@ -10,6 +10,11 @@ enum UpdateInstaller {
         guard let url = URL(string: lcSignScheme) else { return false }
         return UIApplication.shared.canOpenURL(url)
     }
+
+    @MainActor
+    static func presentShare(for fileURL: URL) {
+        UpdateSharePresenter.shared.present(fileURL: fileURL)
+    }
 }
 
 @MainActor
@@ -143,12 +148,70 @@ private final class UpdateDownloadDelegate: NSObject, URLSessionDownloadDelegate
     }
 }
 
-struct ActivityShareSheet: UIViewControllerRepresentable {
-    let items: [Any]
+@MainActor
+final class UpdateSharePresenter: NSObject, UIDocumentInteractionControllerDelegate {
+    static let shared = UpdateSharePresenter()
 
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    private var documentController: UIDocumentInteractionController?
+    private var activityController: UIActivityViewController?
+
+    func present(fileURL: URL) {
+        guard let presenter = Self.topViewController() else { return }
+        let controller = UIDocumentInteractionController(url: fileURL)
+        controller.delegate = self
+        controller.name = fileURL.lastPathComponent
+        controller.uti = "com.apple.itunes.ipa"
+        documentController = controller
+        let shown = controller.presentOpenInMenu(from: presenter.view.bounds, in: presenter.view, animated: true)
+        if !shown {
+            documentController = nil
+            presentFallbackActivity(fileURL: fileURL, from: presenter)
+        }
     }
 
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+    private func presentFallbackActivity(fileURL: URL, from presenter: UIViewController) {
+        let activity = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+        activity.completionWithItemsHandler = { [weak self] _, _, _, _ in
+            Task { @MainActor in self?.activityController = nil }
+        }
+        if let popover = activity.popoverPresentationController {
+            popover.sourceView = presenter.view
+            popover.sourceRect = CGRect(
+                x: presenter.view.bounds.midX,
+                y: presenter.view.bounds.midY,
+                width: 1,
+                height: 1
+            )
+            popover.permittedArrowDirections = []
+        }
+        activityController = activity
+        presenter.present(activity, animated: true)
+    }
+
+    func documentInteractionControllerDidDismissOpenInMenu(_ controller: UIDocumentInteractionController) {
+        documentController = nil
+    }
+
+    func documentInteractionController(_ controller: UIDocumentInteractionController, didEndSendingToApplication application: String?) {
+        documentController = nil
+    }
+
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        guard let window = scene?.windows.first(where: { $0.isKeyWindow }) ?? scene?.windows.first,
+              var top = window.rootViewController else { return nil }
+        while true {
+            if let presented = top.presentedViewController {
+                top = presented
+            } else if let nav = top as? UINavigationController, let visible = nav.visibleViewController {
+                top = visible
+            } else if let tab = top as? UITabBarController, let selected = tab.selectedViewController {
+                top = selected
+            } else {
+                break
+            }
+        }
+        return top
+    }
 }

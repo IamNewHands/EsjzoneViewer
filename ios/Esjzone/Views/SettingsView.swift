@@ -231,8 +231,6 @@ struct UpdateInfoSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var downloader = UpdateDownloader()
-    @State private var shareURL: URL?
-    @State private var showShare = false
 
     private var lcSignAvailable: Bool {
         UpdateInstaller.isLCSignInstalled
@@ -338,12 +336,8 @@ struct UpdateInfoSheet: View {
         .presentationDetents([.medium, .large])
         .onChange(of: downloader.downloadedFile) { _, file in
             guard let file else { return }
-            shareURL = file
-            showShare = true
-        }
-        .sheet(isPresented: $showShare) {
-            if let shareURL {
-                ActivityShareSheet(items: [shareURL])
+            DispatchQueue.main.async {
+                UpdateInstaller.presentShare(for: file)
             }
         }
     }
@@ -367,8 +361,9 @@ struct UpdateInfoSheet: View {
     private func primaryAction() {
         if lcSignAvailable {
             if let file = downloader.downloadedFile {
-                shareURL = file
-                showShare = true
+                DispatchQueue.main.async {
+                    UpdateInstaller.presentShare(for: file)
+                }
                 return
             }
             if !info.ipaDownloadURL.isEmpty {
