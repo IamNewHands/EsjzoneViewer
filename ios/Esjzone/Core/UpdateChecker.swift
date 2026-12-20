@@ -8,6 +8,8 @@ struct UpdateInfo: Identifiable, Hashable {
     var releaseName: String
     var releaseNotes: String
     var releaseURL: String
+    var ipaDownloadURL: String = ""
+    var ipaFileName: String = ""
 }
 
 enum UpdateChecker {
@@ -74,13 +76,25 @@ enum UpdateChecker {
         let name = (payload["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let notes = (payload["body"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let resolvedLatest = latest.isEmpty ? currentVersion : latest
+        var ipaURL = ""
+        var ipaName = ""
+        if let assets = payload["assets"] as? [[String: Any]] {
+            let ipaAssets = assets.filter { (($0["name"] as? String) ?? "").lowercased().hasSuffix(".ipa") }
+            let preferred = ipaAssets.first(where: { (($0["name"] as? String) ?? "") == "Esjzone-unsigned.ipa" }) ?? ipaAssets.first
+            if let asset = preferred {
+                ipaURL = (asset["browser_download_url"] as? String) ?? ""
+                ipaName = (asset["name"] as? String) ?? ""
+            }
+        }
         return UpdateInfo(
             hasUpdate: isNewerVersion(resolvedLatest, than: currentVersion),
             currentVersion: currentVersion,
             latestVersion: resolvedLatest,
             releaseName: name,
             releaseNotes: notes,
-            releaseURL: htmlURL.isEmpty ? releasesPage : htmlURL
+            releaseURL: htmlURL.isEmpty ? releasesPage : htmlURL,
+            ipaDownloadURL: ipaURL,
+            ipaFileName: ipaName
         )
     }
 }

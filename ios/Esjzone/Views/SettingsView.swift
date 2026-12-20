@@ -230,6 +230,17 @@ struct UpdateInfoSheet: View {
     let info: UpdateInfo
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @State private var downloader = UpdateDownloader()
+    @State private var shareURL: URL?
+    @State private var showShare = false
+
+    private var lcSignAvailable: Bool {
+        UpdateInstaller.isLCSignInstalled
+    }
+
+    private var canDirectInstall: Bool {
+        lcSignAvailable && !info.ipaDownloadURL.isEmpty
+    }
 
     var body: some View {
         NavigationStack {
@@ -261,18 +272,58 @@ struct UpdateInfoSheet: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
-                    Button {
-                        if let url = URL(string: info.releaseURL) {
-                            openURL(url)
+
+                    if downloader.isDownloading {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("正在下载更新…")
+                                Spacer()
+                                Text("\(Int(downloader.progress * 100))%")
+                                    .monospacedDigit()
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            ProgressView(value: downloader.progress)
                         }
-                    } label: {
-                        Label("前往发布页下载", systemImage: "safari")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 46)
+                        Button {
+                            downloader.cancel()
+                        } label: {
+                            Label("取消下载", systemImage: "xmark.circle")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 46)
+                        }
+                        .buttonStyle(.glass)
+                    } else {
+                        Button {
+                            primaryAction()
+                        } label: {
+                            Label(primaryButtonTitle, systemImage: primaryButtonIcon)
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 46)
+                        }
+                        .buttonStyle(.glassProminent)
+                        .tint(.green)
+
+                        if let error = downloader.error {
+                            Text("下载失败：\(error)")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+
+                        if canDirectInstall || downloader.downloadedFile != nil {
+                            Button {
+                                openReleasePage()
+                            } label: {
+                                Label("前往 GitHub Release 页面", systemImage: "safari")
+                                    .font(.subheadline.weight(.medium))
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 46)
+                            }
+                            .buttonStyle(.glass)
+                        }
                     }
-                    .buttonStyle(.glassProminent)
-                    .tint(.green)
                 }
                 .padding(18)
             }
@@ -285,5 +336,53 @@ struct UpdateInfoSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .onChange(of: downloader.downloadedFile) { _, file in
+            guard let file else { return }
+            shareURL = file
+            showShare = true
+        }
+        .sheet(isPresented: $showShare) {
+            if let shareURL {
+                ActivityShareSheet(items: [shareURL])
+            }
+        }
+    }
+
+    private var primaryButtonTitle: String {
+        if lcSignAvailable {
+            if downloader.downloadedFile != nil { return "导入 LCSign" }
+            if !info.ipaDownloadURL.isEmpty { return "下载并导入 LCSign" }
+        }
+        return "前往发布页下载"
+    }
+
+    private var primaryButtonIcon: String {
+        if lcSignAvailable {
+            if downloader.downloadedFile != nil { return "square.and.arrow.up" }
+            if !info.ipaDownloadURL.isEmpty { return "arrow.down.circle" }
+        }
+        return "safari"
+    }
+
+    private func primaryAction() {
+        if lcSignAvailable {
+            if let file = downloader.downloadedFile {
+                shareURL = file
+                showShare = true
+                return
+            }
+            if !info.ipaDownloadURL.isEmpty {
+                let name = info.ipaFileName.isEmpty ? "Esjzone-unsigned.ipa" : info.ipaFileName
+                downloader.start(urlString: info.ipaDownloadURL, fileName: name)
+                return
+            }
+        }
+        openReleasePage()
+    }
+
+    private func openReleasePage() {
+        if let url = URL(string: info.releaseURL) {
+            openURL(url)
+        }
     }
 }

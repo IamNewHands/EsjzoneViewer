@@ -56,8 +56,10 @@
 **下载渠道：[GitHub Releases](https://github.com/IamNewHands/EsjzoneViewer/releases)**
 
 1. 在 **iOS 26 及以上**设备下载 Release 中的 `Esjzone-unsigned.ipa`。
-2. 使用 Sideloadly、AltStore、ESign、爱思助手等工具自签安装（本项目不提供 App Store 版本，也不附带签名证书）。
+2. 使用 Sideloadly、AltStore、LCSign、ESign、爱思助手等工具自签安装（本项目不提供 App Store 版本，也不附带签名证书）。
 3. 在登录页选择可用站点：`www.esjzone.cc` 或 `www.esjzone.one`；登录后可同步书架与使用社区功能，也可使用游客模式仅浏览本地数据。
+
+> 💡 应用内「检查更新」在已安装 LCSign 时会下载 `Esjzone-unsigned.ipa` 并直接调起系统分享导入 LCSign；未安装时跳转 GitHub Release 页面。
 
 > 💡 Release 仅保留未签名的 `Esjzone-unsigned.ipa`；每次推送 `v*` 标签会触发 GitHub Actions 自动构建并更新对应 Release。
 
