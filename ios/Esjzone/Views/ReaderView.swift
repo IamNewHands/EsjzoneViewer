@@ -525,6 +525,10 @@ private struct PageCurlContainer: UIViewControllerRepresentable {
                   host.isReady, host.view.window != nil else { return }
             started = true
             pendingTarget = nil
+            // 先把目标页布局到与容器一致的尺寸，避免翻页动画使用屏幕默认尺寸导致图片被纵向缩放
+            target.loadViewIfNeeded()
+            target.view.frame = host.view.bounds
+            target.view.layoutIfNeeded()
             Diagnostics.log("PageCurl", "start animation direction=\(pendingDirection == .forward ? "forward" : "reverse") host=\(host.view.bounds) pageVC=\(host.pageVC.view.bounds) targetView=\(target.view.bounds) targetImage=\((target as? PageImageController)?.imageSize ?? .zero)")
             host.pageVC.setViewControllers(
                 [target],
@@ -600,16 +604,19 @@ private final class PageImageController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = fillColor
+        view.clipsToBounds = true
         let imageView = UIImageView(image: image)
         imageView.contentMode = .scaleToFill
         imageView.clipsToBounds = true
         imageView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(imageView)
+        // 保持图片原始宽高比并顶部对齐，即使翻页动画期间容器尺寸变化也不会压缩正文与段间距
+        let aspect = image.size.height / max(image.size.width, 1)
         NSLayoutConstraint.activate([
             imageView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             imageView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             imageView.topAnchor.constraint(equalTo: view.topAnchor),
-            imageView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            imageView.heightAnchor.constraint(equalTo: imageView.widthAnchor, multiplier: aspect)
         ])
         Diagnostics.log("PageCurl", "page viewDidLoad image=\(image.size) scale=\(image.scale)")
     }
@@ -835,7 +842,7 @@ struct ReaderView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         ReaderScrollProbe(box: scrollProbe)
                             .frame(width: 0, height: 0)
-                        LazyVStack(alignment: .leading, spacing: prefs.paragraphSpacing) {
+                        VStack(alignment: .leading, spacing: prefs.paragraphSpacing) {
                             if prefs.showChapterName {
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text(store.convert(model.chapter.name))
