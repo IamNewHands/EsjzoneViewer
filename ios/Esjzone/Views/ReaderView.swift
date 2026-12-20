@@ -396,7 +396,17 @@ private final class ReaderScrollMetricsBox {
 }
 
 private final class ReaderScrollProbeBox {
-    weak var scrollView: UIScrollView?
+    var probeView: UIView?
+
+    // 实时沿视图层级查找所在 UIScrollView，避免异步查找或滚动视图重建后持有失效引用
+    var scrollView: UIScrollView? {
+        var node = probeView?.superview
+        while let current = node {
+            if let scroll = current as? UIScrollView { return scroll }
+            node = current.superview
+        }
+        return nil
+    }
 }
 
 private struct ReaderScrollProbe: UIViewRepresentable {
@@ -406,22 +416,12 @@ private struct ReaderScrollProbe: UIViewRepresentable {
         let view = UIView()
         view.isUserInteractionEnabled = false
         view.backgroundColor = .clear
+        box.probeView = view
         return view
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {
-        let box = self.box
-        DispatchQueue.main.async { [weak uiView, weak box] in
-            guard let uiView, let box else { return }
-            var node = uiView.superview
-            while let current = node {
-                if let scroll = current as? UIScrollView {
-                    box.scrollView = scroll
-                    break
-                }
-                node = current.superview
-            }
-        }
+        box.probeView = uiView
     }
 }
 
