@@ -429,6 +429,7 @@ private final class PageCurlHostController: UIViewController {
     let pageVC: UIPageViewController
     var onReady: (() -> Void)?
     private(set) var isReady = false
+    private var lastLoggedBounds = CGRect.zero
 
     init(pageVC: UIPageViewController) {
         self.pageVC = pageVC
@@ -449,21 +450,28 @@ private final class PageCurlHostController: UIViewController {
         pageVC.view.clipsToBounds = true
         view.addSubview(pageVC.view)
         pageVC.didMove(toParent: self)
+        Diagnostics.log("PageCurl", "host viewDidLoad frame=\(view.frame) bounds=\(view.bounds)")
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        Diagnostics.log("PageCurl", "host viewDidAppear frame=\(view.frame) bounds=\(view.bounds) safe=\(view.safeAreaInsets) pageVC=\(pageVC.view.frame)")
         markReadyIfNeeded()
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        if view.bounds != lastLoggedBounds {
+            lastLoggedBounds = view.bounds
+            Diagnostics.log("PageCurl", "host layout frame=\(view.frame) bounds=\(view.bounds) safe=\(view.safeAreaInsets) pageVC=\(pageVC.view.frame) window=\(view.window != nil)")
+        }
         markReadyIfNeeded()
     }
 
     private func markReadyIfNeeded() {
         guard !isReady, view.window != nil, view.bounds.width > 0, view.bounds.height > 0 else { return }
         isReady = true
+        Diagnostics.log("PageCurl", "host ready bounds=\(view.bounds)")
         let callback = onReady
         onReady = nil
         DispatchQueue.main.async {
@@ -517,6 +525,7 @@ private struct PageCurlContainer: UIViewControllerRepresentable {
                   host.isReady, host.view.window != nil else { return }
             started = true
             pendingTarget = nil
+            Diagnostics.log("PageCurl", "start animation direction=\(pendingDirection == .forward ? "forward" : "reverse") host=\(host.view.bounds) pageVC=\(host.pageVC.view.bounds) targetView=\(target.view.bounds) targetImage=\((target as? PageImageController)?.imageSize ?? .zero)")
             host.pageVC.setViewControllers(
                 [target],
                 direction: pendingDirection,
@@ -552,6 +561,7 @@ private struct PageCurlContainer: UIViewControllerRepresentable {
             coordinator?.hostDidBecomeReady()
         }
         context.coordinator.host = host
+        Diagnostics.log("PageCurl", "container make from=\(from.size) direction=\(direction)")
         return host
     }
 
@@ -560,6 +570,7 @@ private struct PageCurlContainer: UIViewControllerRepresentable {
         coordinator.onReady = onReady
         coordinator.onFinished = onFinished
         guard !coordinator.started, coordinator.pendingTarget == nil, let to = to else { return }
+        Diagnostics.log("PageCurl", "container update to=\(to.size) direction=\(direction)")
         let target = PageImageController(image: to, fillColor: UIColor(background))
         coordinator.nextVC = target
         coordinator.pendingTarget = target
@@ -571,6 +582,9 @@ private struct PageCurlContainer: UIViewControllerRepresentable {
 private final class PageImageController: UIViewController {
     private let image: UIImage
     private let fillColor: UIColor
+    private var lastLoggedBounds = CGRect.zero
+
+    var imageSize: CGSize { image.size }
 
     init(image: UIImage, fillColor: UIColor) {
         self.image = image
@@ -597,6 +611,16 @@ private final class PageImageController: UIViewController {
             imageView.topAnchor.constraint(equalTo: view.topAnchor),
             imageView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
+        Diagnostics.log("PageCurl", "page viewDidLoad image=\(image.size) scale=\(image.scale)")
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if view.bounds != lastLoggedBounds {
+            lastLoggedBounds = view.bounds
+            let imageView = view.subviews.first as? UIImageView
+            Diagnostics.log("PageCurl", "page layout view=\(view.bounds) imageView=\(imageView?.frame ?? .zero) image=\(image.size) mode=\(imageView?.contentMode.rawValue ?? 0)")
+        }
     }
 }
 
@@ -1001,7 +1025,9 @@ struct ReaderView: View {
         case .curl:
             isPageTurning = true
             curlDirection = direction
+            Diagnostics.log("PageCurl", "turn start direction=\(direction) targetY=\(target) offset=\(metrics.offset) viewport=\(metrics.viewport) maxOffset=\(metrics.maxOffset) paragraphSpacing=\(prefs.paragraphSpacing) lineSpacing=\(prefs.lineSpacing) fontSize=\(prefs.fontSize)")
             guard let fromImage = snapshotReader(afterUpdates: false) else {
+                Diagnostics.log("PageCurl", "turn aborted: from snapshot nil")
                 scrollPosition.scrollTo(point: CGPoint(x: 0, y: target))
                 isPageTurning = false
                 return
@@ -1016,9 +1042,11 @@ struct ReaderView: View {
     private func startCurlScroll() {
         guard curlActive, let target = curlScrollTarget else { return }
         curlScrollTarget = nil
+        Diagnostics.log("PageCurl", "overlay ready, scroll to \(target) currentOffset=\(metrics.offset)")
         scrollPosition.scrollTo(point: CGPoint(x: 0, y: target))
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             guard curlActive else { return }
+            Diagnostics.log("PageCurl", "capture to offset=\(metrics.offset) viewport=\(metrics.viewport)")
             if let toImage = snapshotReader(afterUpdates: true) {
                 curlTo = toImage
             } else {
@@ -1028,6 +1056,7 @@ struct ReaderView: View {
     }
 
     private func finishPageCurl() {
+        Diagnostics.log("PageCurl", "finish offset=\(metrics.offset)")
         curlActive = false
         curlFrom = nil
         curlTo = nil
@@ -1036,9 +1065,15 @@ struct ReaderView: View {
     }
 
     private func snapshotReader(afterUpdates: Bool) -> UIImage? {
-        guard let scrollView = scrollProbe.scrollView else { return nil }
+        guard let scrollView = scrollProbe.scrollView else {
+            Diagnostics.log("PageCurl", "snapshot(\(afterUpdates)) nil: no scrollView")
+            return nil
+        }
         let bounds = scrollView.bounds
-        guard bounds.width > 0, bounds.height > 0 else { return nil }
+        guard bounds.width > 0, bounds.height > 0 else {
+            Diagnostics.log("PageCurl", "snapshot(\(afterUpdates)) nil: bounds=\(bounds)")
+            return nil
+        }
         // 翻页浮层位于安全区内，快照同样只截取安全区可见范围，避免缩放导致段间距与文字跳动
         let visible = bounds.inset(by: scrollView.safeAreaInsets)
         guard visible.width > 0, visible.height > 0 else { return nil }
@@ -1047,11 +1082,13 @@ struct ReaderView: View {
         format.opaque = true
         let fillColor = UIColor(background).resolvedColor(with: scrollView.traitCollection)
         let renderer = UIGraphicsImageRenderer(bounds: visible, format: format)
-        return renderer.image { context in
+        let image = renderer.image { context in
             fillColor.setFill()
             context.fill(visible)
             scrollView.drawHierarchy(in: visible, afterScreenUpdates: afterUpdates)
         }
+        Diagnostics.log("PageCurl", "snapshot(\(afterUpdates)) frame=\(scrollView.frame) bounds=\(bounds) offset=\(scrollView.contentOffset) contentSize=\(scrollView.contentSize) adjustedInset=\(scrollView.adjustedContentInset) safeInset=\(scrollView.safeAreaInsets) visible=\(visible) image=\(image.size)@\(image.scale) window=\(scrollView.window?.bounds ?? .zero)")
+        return image
     }
 
     @ViewBuilder
