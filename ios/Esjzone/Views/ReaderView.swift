@@ -39,6 +39,8 @@ final class ReaderModel {
     @ObservationIgnored private var sessionStart: Date?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var chaptersTask: Task<Void, Never>?
+    @ObservationIgnored private var resetToTop = false
+    @ObservationIgnored private var ignoreProgressUntilRestore = false
 
     init(route: ReaderRoute) {
         novelName = route.novelName
@@ -144,7 +146,12 @@ final class ReaderModel {
         }
         let target: Int
         var anchorBottom = false
-        if pendingScrollToEnd {
+        if resetToTop {
+            target = 0
+            progress = 0
+            blockIndex = 0
+            resetToTop = false
+        } else if pendingScrollToEnd {
             target = max(result.blocks.count - 1, 0)
             anchorBottom = true
             progress = 1.0
@@ -158,6 +165,7 @@ final class ReaderModel {
         pendingScrollToEnd = false
         pendingScrollBlock = target
         pendingScrollAnchorBottom = anchorBottom
+        ignoreProgressUntilRestore = target > 0 || anchorBottom
         blockIndex = target
         sessionStart = Date()
         store.recordReading(
@@ -208,6 +216,8 @@ final class ReaderModel {
         saveElapsed(store: store)
         saveProgress(store: store)
         chapter = newChapter
+        let startsAtTop = !atEnd && progress <= 0 && blockIndex <= 0
+        resetToTop = startsAtTop
         self.progress = atEnd ? 1.0 : progress
         self.blockIndex = atEnd ? 0 : blockIndex
         pendingScrollBlock = atEnd ? nil : (blockIndex > 0 ? blockIndex : nil)
@@ -268,7 +278,12 @@ final class ReaderModel {
 
     // MARK: - Progress / persistence
 
+    func finishRestoringPosition() {
+        ignoreProgressUntilRestore = false
+    }
+
     func updateProgress(_ value: Double, store: AppStore) {
+        guard !isLoading, content != nil, !ignoreProgressUntilRestore else { return }
         let clamped = min(max(value, 0), 1)
         if abs(clamped - progress) > 0.0005 {
             progress = clamped
@@ -380,6 +395,82 @@ private final class ReaderScrollMetricsBox {
     var maxOffset: CGFloat = 0
 }
 
+private final class ReaderScrollProbeBox {
+    weak var scrollView: UIScrollView?
+}
+
+private struct ReaderScrollProbe: UIViewRepresentable {
+    let box: ReaderScrollProbeBox
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        let box = self.box
+        DispatchQueue.main.async { [weak uiView, weak box] in
+            guard let uiView, let box else { return }
+            var node = uiView.superview
+            while let current = node {
+                if let scroll = current as? UIScrollView {
+                    box.scrollView = scroll
+                    break
+                }
+                node = current.superview
+            }
+        }
+    }
+}
+
+private struct PageCurlOverlayView: UIViewRepresentable {
+    let from: UIImage
+    let to: UIImage?
+    let direction: Int
+    let onFinished: () -> Void
+
+    final class Coordinator {
+        var started = false
+        var finished = false
+        var onFinished: (() -> Void)?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIImageView {
+        let view = UIImageView(image: from)
+        view.contentMode = .scaleAspectFill
+        view.clipsToBounds = true
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ uiView: UIImageView, context: Context) {
+        context.coordinator.onFinished = onFinished
+        guard !context.coordinator.started else { return }
+        guard let to = to else {
+            uiView.image = from
+            return
+        }
+        context.coordinator.started = true
+        let transition = CATransition()
+        transition.duration = 0.55
+        transition.type = CATransitionType(rawValue: "pageCurl")
+        transition.subtype = direction > 0 ? .fromRight : .fromLeft
+        transition.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        uiView.layer.add(transition, forKey: "pageCurl")
+        uiView.image = to
+        let coordinator = context.coordinator
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.58) {
+            guard !coordinator.finished else { return }
+            coordinator.finished = true
+            coordinator.onFinished?()
+        }
+    }
+}
+
 struct ReaderView: View {
     let route: ReaderRoute
 
@@ -393,12 +484,14 @@ struct ReaderView: View {
     @State private var metrics = ReaderScrollMetricsBox()
     @State private var speech = SpeechReader()
     @State private var autoSpeakNext = false
-    @State private var pageTurnAngle: Double = 0
     @State private var pageTurnOffset: CGFloat = 0
     @State private var pageTurnOpacity: Double = 1
-    @State private var pageTurnAnchor: UnitPoint = .leading
-    @State private var pageTurnDirection: Int = 0
     @State private var isPageTurning = false
+    @State private var scrollProbe = ReaderScrollProbeBox()
+    @State private var curlActive = false
+    @State private var curlFrom: UIImage?
+    @State private var curlTo: UIImage?
+    @State private var curlDirection = 0
 
     init(route: ReaderRoute) {
         self.route = route
@@ -435,6 +528,13 @@ struct ReaderView: View {
                     .opacity(0.10)
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
+            }
+
+            if curlActive, let from = curlFrom {
+                PageCurlOverlayView(from: from, to: curlTo, direction: curlDirection) {
+                    finishPageCurl()
+                }
+                .allowsHitTesting(false)
             }
 
             if model.showControls {
@@ -519,6 +619,8 @@ struct ReaderView: View {
             if phase != .active {
                 model.saveElapsed(store: store)
                 model.saveProgress(store: store)
+            } else {
+                speech.ensureSessionActive()
             }
         }
         .onChange(of: model.chapter.url) { _, _ in
@@ -570,51 +672,39 @@ struct ReaderView: View {
         GeometryReader { geo in
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: prefs.paragraphSpacing) {
-                        if prefs.showChapterName {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(store.convert(model.chapter.name))
-                                    .font(prefs.font.font(size: prefs.fontSize + 7, weight: .bold))
-                                    .foregroundStyle(foreground)
-                                Text(store.convert(model.novelName))
-                                    .font(.footnote)
-                                    .foregroundStyle(secondary)
+                    VStack(alignment: .leading, spacing: 0) {
+                        ReaderScrollProbe(box: scrollProbe)
+                            .frame(width: 0, height: 0)
+                        LazyVStack(alignment: .leading, spacing: prefs.paragraphSpacing) {
+                            if prefs.showChapterName {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(store.convert(model.chapter.name))
+                                        .font(prefs.font.font(size: prefs.fontSize + 7, weight: .bold))
+                                        .foregroundStyle(foreground)
+                                    Text(store.convert(model.novelName))
+                                        .font(.footnote)
+                                        .foregroundStyle(secondary)
+                                }
+                                .padding(.bottom, 6)
                             }
-                            .padding(.bottom, 6)
-                        }
 
-                        ForEach(Array(content.blocks.enumerated()), id: \.offset) { index, block in
-                            blockView(block)
-                                .id(index)
-                        }
+                            ForEach(Array(content.blocks.enumerated()), id: \.offset) { index, block in
+                                blockView(block)
+                                    .id(index)
+                            }
 
-                        chapterFooter
+                            chapterFooter
+                        }
+                        .padding(.horizontal, prefs.horizontalPadding)
+                        .padding(.top, 78)
+                        .padding(.bottom, 132)
                     }
-                    .padding(.horizontal, prefs.horizontalPadding)
-                    .padding(.top, 78)
-                    .padding(.bottom, 132)
                 }
                 .id(model.chapter.url)
                 .scrollIndicators(.hidden)
                 .scrollPosition($scrollPosition)
-                .rotation3DEffect(
-                    .degrees(pageTurnAngle),
-                    axis: (x: 0, y: 1, z: 0),
-                    anchor: pageTurnAnchor,
-                    perspective: pageTurnAngle == 0 ? 0 : 0.65
-                )
                 .offset(x: pageTurnOffset)
                 .opacity(pageTurnOpacity)
-                .overlay {
-                    if pageTurnAngle != 0 {
-                        LinearGradient(
-                            colors: [Color.black.opacity(0.22 * min(abs(pageTurnAngle) / 88.0, 1)), .clear],
-                            startPoint: pageTurnDirection > 0 ? .trailing : .leading,
-                            endPoint: pageTurnDirection > 0 ? .leading : .trailing
-                        )
-                        .allowsHitTesting(false)
-                    }
-                }
                 .onScrollGeometryChange(for: ReaderScrollMetrics.self) { geometry in
                     let maxOffset = max(geometry.contentSize.height - geometry.containerSize.height, 0)
                     let offset = geometry.contentOffset.y + geometry.contentInsets.top
@@ -636,21 +726,21 @@ struct ReaderView: View {
                     scrollPosition = ScrollPosition(edge: .top)
                     metrics.offset = 0
                     metrics.maxOffset = 0
-                    pageTurnAngle = 0
                     pageTurnOffset = 0
                     pageTurnOpacity = 1
-                    isPageTurning = false
+                    finishPageCurl()
                     if speech.isSpeaking {
                         speech.stop()
                     }
                 }
-                .onChange(of: model.content?.url) { _, newValue in
+                .onChange(of: model.content?.url, initial: true) { _, newValue in
                     guard newValue != nil else { return }
                     let target = model.consumeScrollTarget()
                     scrollPosition.scrollTo(edge: .top)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                         guard let target else {
                             scrollPosition.scrollTo(edge: .top)
+                            model.finishRestoringPosition()
                             return
                         }
                         if target.anchorBottom {
@@ -660,6 +750,7 @@ struct ReaderView: View {
                         } else {
                             scrollPosition.scrollTo(edge: .top)
                         }
+                        model.finishRestoringPosition()
                     }
                 }
                 .simultaneousGesture(
@@ -752,7 +843,6 @@ struct ReaderView: View {
             scrollPosition.scrollTo(point: CGPoint(x: 0, y: target))
         case .horizontal:
             isPageTurning = true
-            pageTurnDirection = direction
             let width = max(UIScreen.main.bounds.width, 320)
             withAnimation(.easeIn(duration: 0.16)) {
                 pageTurnOffset = -CGFloat(direction) * width
@@ -773,23 +863,43 @@ struct ReaderView: View {
             }
         case .curl:
             isPageTurning = true
-            pageTurnDirection = direction
-            pageTurnAnchor = direction > 0 ? .leading : .trailing
-            withAnimation(.easeIn(duration: 0.22)) {
-                pageTurnAngle = Double(-direction) * 88
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+            curlDirection = direction
+            guard let fromImage = snapshotReader(afterUpdates: false) else {
                 scrollPosition.scrollTo(point: CGPoint(x: 0, y: target))
-                pageTurnAnchor = direction > 0 ? .trailing : .leading
-                pageTurnAngle = Double(direction) * 88
-                withAnimation(.easeOut(duration: 0.24)) {
-                    pageTurnAngle = 0
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
-                    pageTurnAngle = 0
-                    isPageTurning = false
+                isPageTurning = false
+                return
+            }
+            curlFrom = fromImage
+            curlTo = nil
+            curlActive = true
+            scrollPosition.scrollTo(point: CGPoint(x: 0, y: target))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                guard curlActive else { return }
+                if let toImage = snapshotReader(afterUpdates: true) {
+                    curlTo = toImage
+                } else {
+                    finishPageCurl()
                 }
             }
+        }
+    }
+
+    private func finishPageCurl() {
+        curlActive = false
+        curlFrom = nil
+        curlTo = nil
+        isPageTurning = false
+    }
+
+    private func snapshotReader(afterUpdates: Bool) -> UIImage? {
+        guard let scrollView = scrollProbe.scrollView else { return nil }
+        let bounds = scrollView.bounds
+        guard bounds.width > 0, bounds.height > 0 else { return nil }
+        let renderer = UIGraphicsImageRenderer(bounds: bounds)
+        return renderer.image { context in
+            UIColor(background).setFill()
+            context.fill(bounds)
+            scrollView.drawHierarchy(in: bounds, afterScreenUpdates: afterUpdates)
         }
     }
 
@@ -1017,19 +1127,15 @@ struct ReaderView: View {
                 dismiss()
             }
             Spacer()
-            VStack(spacing: 1) {
-                Text(store.convert(model.novelName))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Text(store.convert(model.chapter.name))
-                    .font(.footnote.weight(.semibold))
-                    .lineLimit(1)
+            if model.novelUrl.isEmpty {
+                titleBadge
+            } else {
+                NavigationLink(value: AppRoute.novel(url: model.novelUrl, name: model.novelName)) {
+                    titleBadge
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("查看小说详情")
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .frame(maxWidth: 220)
-            .glassEffect(.regular, in: Capsule())
             Spacer()
             Button {
                 toggleSpeech()
@@ -1048,6 +1154,22 @@ struct ReaderView: View {
         }
         .padding(.horizontal, 16)
         .padding(.top, 4)
+    }
+
+    private var titleBadge: some View {
+        VStack(spacing: 1) {
+            Text(store.convert(model.novelName))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Text(store.convert(model.chapter.name))
+                .font(.footnote.weight(.semibold))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .frame(maxWidth: 220)
+        .glassEffect(.regular, in: Capsule())
     }
 
     private var bottomBar: some View {

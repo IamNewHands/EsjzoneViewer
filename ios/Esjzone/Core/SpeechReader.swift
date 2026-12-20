@@ -98,6 +98,11 @@ final class SpeechReader {
         Diagnostics.log("Speech", "stopped")
     }
 
+    func ensureSessionActive() {
+        guard isSpeaking, !isPaused else { return }
+        configureSession()
+    }
+
     func updateRemoteMetadata(title: String, artist: String, canNext: Bool, canPrevious: Bool) {
         nowPlayingTitle = title
         nowPlayingArtist = artist
@@ -132,8 +137,12 @@ final class SpeechReader {
 
     private func configureSession() {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-        try? session.setActive(true)
+        do {
+            try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers, .mixWithOthers])
+            try session.setActive(true)
+        } catch {
+            Diagnostics.log("Speech", "audio session failed: \(error.localizedDescription)")
+        }
     }
 
     private func activateRemoteCommands() {

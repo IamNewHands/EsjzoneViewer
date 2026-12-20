@@ -301,26 +301,30 @@ struct NovelDetailView: View {
 
     @ViewBuilder
     private func downloadBanner(_ detail: NovelDetail) -> some View {
-        if let state = store.downloads.active[detail.url], state.isRunning {
+        if let state = store.downloads.active[detail.url] {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("正在下载 \(state.completed)/\(state.total)")
+                    Text(state.isPaused ? "已暂停 \(state.completed)/\(state.total)" : "正在下载 \(state.completed)/\(state.total)")
                         .font(.subheadline.weight(.semibold))
                     Spacer()
-                    Button("取消") {
-                        store.downloads.cancel(novelUrl: detail.url)
+                    Button(state.isPaused ? "继续" : "暂停") {
+                        if state.isPaused {
+                            DownloadManager.shared.download(detail: detail, auth: store.auth)
+                        } else {
+                            store.downloads.pause(novelUrl: detail.url)
+                        }
                     }
                     .font(.caption.weight(.medium))
                 }
                 ProgressView(value: state.fraction)
-                if !state.currentChapter.isEmpty {
+                if !state.isPaused && !state.currentChapter.isEmpty {
                     Text(state.currentChapter)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
                 if state.failed > 0 {
-                    Text("有 \(state.failed) 章下载失败，可稍后重新下载")
+                    Text("有 \(state.failed) 章下载失败，可稍后继续下载")
                         .font(.caption2)
                         .foregroundStyle(.orange)
                 }
@@ -567,7 +571,9 @@ struct NovelDetailView: View {
     }
 
     private func downloadIcon(_ detail: NovelDetail) -> String {
-        if isDownloading(detail) { return "stop.circle" }
+        if let state = store.downloads.active[detail.url] {
+            return state.isRunning ? "pause.circle" : "play.circle"
+        }
         let total = detail.totalChapters
         let downloaded = store.downloads.downloadedCount(novelUrl: detail.url)
         if total > 0 && downloaded >= total { return "checkmark.circle.fill" }
@@ -577,8 +583,8 @@ struct NovelDetailView: View {
 
     private func startDownload(_ detail: NovelDetail) {
         if isDownloading(detail) {
-            store.downloads.cancel(novelUrl: detail.url)
-            store.showToast("已取消下载")
+            store.downloads.pause(novelUrl: detail.url)
+            store.showToast("已暂停下载")
             return
         }
         guard !detail.orderedChapters.isEmpty else {

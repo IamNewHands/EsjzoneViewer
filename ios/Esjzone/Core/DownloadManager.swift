@@ -9,6 +9,7 @@ struct DownloadProgressState: Equatable {
     var failed: Int = 0
     var currentChapter: String = ""
     var isRunning: Bool = false
+    var isPaused: Bool = false
 
     var fraction: Double {
         guard total > 0 else { return 0 }
@@ -22,9 +23,13 @@ final class DownloadManager {
     static let shared = DownloadManager()
 
     var novels: [DownloadedNovelMeta] = []
+    var incomplete: [DownloadedNovelMeta] = []
     var active: [String: DownloadProgressState] = [:]
 
     @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var contexts: [String: (detail: NovelDetail, auth: AuthContext)] = [:]
+    @ObservationIgnored private var pausedKeys = Set<String>()
+    @ObservationIgnored private var resumeRequests = Set<String>()
     @ObservationIgnored private var hasLoaded = false
 
     private init() {}
@@ -66,6 +71,7 @@ final class DownloadManager {
         let root = Self.rootDirectory
         guard let dirs = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else {
             novels = []
+            incomplete = []
             return
         }
         var loaded: [DownloadedNovelMeta] = []
@@ -75,7 +81,21 @@ final class DownloadManager {
                 loaded.append(meta)
             }
         }
-        novels = loaded.sorted { $0.updatedAt > $1.updatedAt }
+        let sorted = loaded.sorted { $0.updatedAt > $1.updatedAt }
+        novels = sorted.filter { Self.isComplete($0) }
+        incomplete = sorted.filter { !Self.isComplete($0) }
+    }
+
+    private nonisolated static func isComplete(_ meta: DownloadedNovelMeta) -> Bool {
+        if let flag = meta.isComplete { return flag }
+        if meta.totalChapters <= 0 { return true }
+        return meta.downloadedChapterUrls.count >= meta.totalChapters
+    }
+
+    func title(for novelUrl: String) -> String? {
+        if let meta = novels.first(where: { $0.novelUrl == novelUrl }) { return meta.title }
+        if let meta = incomplete.first(where: { $0.novelUrl == novelUrl }) { return meta.title }
+        return contexts[novelUrl]?.detail.name
     }
 
     // MARK: - Read (nonisolated, safe from any thread)
@@ -163,17 +183,23 @@ final class DownloadManager {
 
     func download(detail: NovelDetail, auth: AuthContext) {
         let key = detail.url
-        if tasks[key] != nil { return }
+        if tasks[key] != nil {
+            if active[key]?.isPaused == true { resumeRequests.insert(key) }
+            return
+        }
         let chapters = detail.orderedChapters
         guard !chapters.isEmpty else { return }
 
+        contexts[key] = (detail: detail, auth: auth)
+        pausedKeys.remove(key)
         let existing = downloadedChapterURLs(novelUrl: key)
         active[key] = DownloadProgressState(
             total: chapters.count,
             completed: existing.count,
             failed: 0,
             currentChapter: chapters.first?.name ?? "",
-            isRunning: true
+            isRunning: true,
+            isPaused: false
         )
 
         let task = Task { [weak self] in
@@ -223,6 +249,7 @@ final class DownloadManager {
                 state.failed = failed
                 state.currentChapter = batch.last?.name ?? state.currentChapter
                 state.isRunning = true
+                state.isPaused = false
                 self.active[key] = state
 
                 let meta = DownloadedNovelMeta(
@@ -232,44 +259,112 @@ final class DownloadManager {
                     author: detail.author.isEmpty ? nil : detail.author,
                     totalChapters: chapters.count,
                     downloadedChapterUrls: Array(downloaded),
-                    updatedAt: Date()
+                    updatedAt: Date(),
+                    isComplete: false
                 )
                 Self.writeManifest(meta)
                 index = end
             }
 
-            let meta = DownloadedNovelMeta(
-                novelUrl: key,
-                title: detail.name,
-                coverUrl: detail.coverUrl,
-                author: detail.author.isEmpty ? nil : detail.author,
-                totalChapters: chapters.count,
-                downloadedChapterUrls: Array(downloaded),
-                updatedAt: Date()
-            )
-            Self.writeManifest(meta)
-
-            if Task.isCancelled {
-                self.active[key] = nil
-            } else {
-                var state = self.active[key] ?? DownloadProgressState()
-                state.total = chapters.count
-                state.completed = downloaded.count
-                state.failed = failed
-                state.isRunning = false
-                state.currentChapter = ""
-                self.active[key] = state
+            let cancelled = Task.isCancelled
+            if !cancelled || self.pausedKeys.contains(key) || self.resumeRequests.contains(key) {
+                let meta = DownloadedNovelMeta(
+                    novelUrl: key,
+                    title: detail.name,
+                    coverUrl: detail.coverUrl,
+                    author: detail.author.isEmpty ? nil : detail.author,
+                    totalChapters: chapters.count,
+                    downloadedChapterUrls: Array(downloaded),
+                    updatedAt: Date(),
+                    isComplete: !cancelled
+                )
+                Self.writeManifest(meta)
             }
+
             self.tasks[key] = nil
+            if cancelled {
+                let wantsResume = self.resumeRequests.remove(key) != nil
+                let paused = self.pausedKeys.remove(key) != nil
+                if wantsResume, let context = self.contexts[key] {
+                    self.reload()
+                    self.download(detail: context.detail, auth: context.auth)
+                    return
+                }
+                if paused {
+                    var state = self.active[key] ?? DownloadProgressState()
+                    state.total = chapters.count
+                    state.completed = downloaded.count
+                    state.failed = failed
+                    state.currentChapter = ""
+                    state.isRunning = false
+                    state.isPaused = true
+                    self.active[key] = state
+                } else {
+                    self.active[key] = nil
+                }
+            } else {
+                self.active[key] = nil
+            }
             self.reload()
         }
         tasks[key] = task
     }
 
+    func pause(novelUrl: String) {
+        if let task = tasks[novelUrl] {
+            pausedKeys.insert(novelUrl)
+            task.cancel()
+        }
+        if var state = active[novelUrl] {
+            state.isRunning = false
+            state.isPaused = true
+            active[novelUrl] = state
+        }
+    }
+
+    func resume(novelUrl: String) {
+        guard let context = contexts[novelUrl] else { return }
+        if tasks[novelUrl] != nil {
+            resumeRequests.insert(novelUrl)
+            return
+        }
+        download(detail: context.detail, auth: context.auth)
+    }
+
+    func resumeIncomplete(meta: DownloadedNovelMeta, auth: AuthContext) {
+        let key = meta.novelUrl
+        guard tasks[key] == nil else { return }
+        if active[key] == nil {
+            active[key] = DownloadProgressState(
+                total: max(meta.totalChapters, meta.downloadedChapterUrls.count),
+                completed: meta.downloadedChapterUrls.count,
+                failed: 0,
+                currentChapter: "",
+                isRunning: true
+            )
+        }
+        Task { [weak self] in
+            guard let self = self else { return }
+            guard let detail = try? await EsjzoneClient.shared.fetchNovelDetail(auth: auth, url: key, name: meta.title) else {
+                if var state = self.active[key] {
+                    state.isRunning = false
+                    state.isPaused = true
+                    self.active[key] = state
+                }
+                return
+            }
+            guard self.active[key]?.isPaused != true else { return }
+            self.download(detail: detail, auth: auth)
+        }
+    }
+
     func cancel(novelUrl: String) {
+        resumeRequests.remove(novelUrl)
+        pausedKeys.remove(novelUrl)
         tasks[novelUrl]?.cancel()
         tasks[novelUrl] = nil
         active[novelUrl] = nil
+        contexts.removeValue(forKey: novelUrl)
     }
 
     func delete(novelUrl: String) {

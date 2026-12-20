@@ -1,4 +1,83 @@
 import SwiftUI
+import Observation
+
+@MainActor
+@Observable
+final class CloudHistoryCoverModel {
+    var covers: [String: String] = [:]
+    @ObservationIgnored private var requested = Set<String>()
+
+    func cover(for url: String) -> String {
+        covers[url] ?? ""
+    }
+
+    func load(items: [CloudHistory], store: AppStore) async {
+        guard !store.lowDataMode else { return }
+        let auth = store.auth
+        var pending: [(url: String, name: String)] = []
+        for item in items {
+            if !(covers[item.novelUrl] ?? "").isEmpty { continue }
+            if let local = localCover(for: item.novelUrl, store: store) {
+                covers[item.novelUrl] = local
+                continue
+            }
+            if requested.contains(item.novelUrl) { continue }
+            pending.append((item.novelUrl, item.novelTitle))
+        }
+        guard !pending.isEmpty else { return }
+        for target in pending { requested.insert(target.url) }
+        var resolved: [(String, String)] = []
+        await withTaskGroup(of: (String, String)?.self) { group in
+            var index = 0
+            while index < 3 && index < pending.count {
+                let target = pending[index]
+                index += 1
+                group.addTask { await Self.fetchCover(url: target.url, name: target.name, auth: auth) }
+            }
+            while let result = await group.next() {
+                if let result = result {
+                    resolved.append(result)
+                }
+                if index < pending.count {
+                    let target = pending[index]
+                    index += 1
+                    group.addTask { await Self.fetchCover(url: target.url, name: target.name, auth: auth) }
+                }
+            }
+        }
+        for result in resolved {
+            covers[result.0] = result.1
+        }
+        for target in pending where (covers[target.url] ?? "").isEmpty {
+            requested.remove(target.url)
+        }
+    }
+
+    private func localCover(for novelUrl: String, store: AppStore) -> String? {
+        let key = Self.key(novelUrl)
+        if let record = store.localHistory.first(where: { Self.key($0.novelUrl) == key }), !record.coverUrl.isEmpty {
+            return record.coverUrl
+        }
+        if let entry = store.bookshelf.first(where: { Self.key($0.url) == key }), !entry.coverUrl.isEmpty {
+            return entry.coverUrl
+        }
+        if let meta = store.downloads.novels.first(where: { Self.key($0.novelUrl) == key }), !meta.coverUrl.isEmpty {
+            return meta.coverUrl
+        }
+        return nil
+    }
+
+    private static func key(_ url: String) -> String {
+        if let id = EsjzoneURL.novelId(from: url), !id.isEmpty { return "id:\(id)" }
+        return "url:" + EsjzoneURL.canonicalCacheURL(EsjzoneURL.resolve(url))
+    }
+
+    private static func fetchCover(url: String, name: String, auth: AuthContext) async -> (String, String)? {
+        guard let detail = try? await EsjzoneClient.shared.fetchNovelDetail(auth: auth, url: url, name: name),
+              !detail.coverUrl.isEmpty else { return nil }
+        return (url, detail.coverUrl)
+    }
+}
 
 struct HistoryView: View {
     @Environment(AppStore.self) private var store
@@ -8,6 +87,7 @@ struct HistoryView: View {
     @State private var cloudLoaded = false
     @State private var cloudError: String?
     @State private var confirmClear = false
+    @State private var coverModel = CloudHistoryCoverModel()
 
     enum Mode: String, CaseIterable, Identifiable {
         case local = "本机历史"
@@ -45,6 +125,7 @@ struct HistoryView: View {
                     cloudList
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
             .navigationTitle(store.convert("阅读历史"))
             .toolbar {
@@ -68,6 +149,8 @@ struct HistoryView: View {
                     store.fillMissingCovers()
                 } else if !cloudLoaded && store.isLoggedIn {
                     await loadCloud(force: false)
+                } else if cloudLoaded {
+                    Task { await coverModel.load(items: cloudItems, store: store) }
                 }
             }
         }
@@ -126,16 +209,19 @@ struct HistoryView: View {
             List {
                 ForEach(visibleCloudItems) { item in
                     NavigationLink(value: AppRoute.reader(route(for: item))) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(store.convert(item.novelTitle))
-                                .font(.subheadline.weight(.semibold))
-                                .lineLimit(1)
-                            Text(store.convert(item.chapterTitle))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
+                        HStack(alignment: .top, spacing: 12) {
+                            CoverImage(url: coverModel.cover(for: item.novelUrl), width: 52, height: 72, cornerRadius: 8)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(store.convert(item.novelTitle))
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                Text(store.convert(item.chapterTitle))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                            .padding(.vertical, 3)
                         }
-                        .padding(.vertical, 3)
                     }
                     .swipeActions(edge: .trailing) {
                         if !item.vid.isEmpty {
@@ -173,7 +259,7 @@ struct HistoryView: View {
         ReaderRoute(
             novelName: item.novelTitle,
             novelUrl: item.novelUrl,
-            coverUrl: "",
+            coverUrl: coverModel.cover(for: item.novelUrl),
             chapter: Chapter(name: item.chapterTitle, url: item.chapterUrl, isHistory: true),
             chapters: []
         )
@@ -186,6 +272,7 @@ struct HistoryView: View {
         do {
             cloudItems = try await EsjzoneClient.shared.fetchCloudHistory(auth: store.auth, forceRefresh: force)
             cloudLoaded = true
+            Task { await coverModel.load(items: cloudItems, store: store) }
         } catch {
             cloudError = (error as? EsjError)?.localizedDescription ?? error.localizedDescription
         }

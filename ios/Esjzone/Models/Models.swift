@@ -412,6 +412,7 @@ struct DownloadedNovelMeta: Codable, Hashable, Identifiable {
     var totalChapters: Int = 0
     var downloadedChapterUrls: [String] = []
     var updatedAt: Date = Date()
+    var isComplete: Bool? = nil
 
     var id: String { novelUrl }
 }

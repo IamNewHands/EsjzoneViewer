@@ -43,8 +43,9 @@ final class HomeModel {
             let covers = merged.weeklyPopular.filter { !$0.coverUrl.isEmpty }.count
             Diagnostics.log("Home", "loaded popular=\(merged.weeklyPopular.count) covers=\(covers)")
             isLoading = false
+            let allIndices = Array(merged.weeklyPopular.indices)
             Task { [weak self] in
-                await self?.enrichCarousel(store: store, indices: [0, 1])
+                await self?.enrichCarousel(store: store, indices: allIndices)
             }
             return
         } catch {

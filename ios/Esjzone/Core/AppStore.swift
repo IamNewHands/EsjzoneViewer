@@ -322,19 +322,24 @@ final class AppStore {
             } catch {
                 continue
             }
+            var completed = true
             if totalPages > 1 {
                 for page in 2...totalPages {
                     try? await Task.sleep(nanoseconds: 150_000_000)
-                    guard !Task.isCancelled else { break }
+                    guard !Task.isCancelled else {
+                        completed = false
+                        break
+                    }
                     do {
                         let result = try await EsjzoneClient.shared.fetchTagPage(auth: auth, tag: tag, page: page)
                         ids.formUnion(result.ids)
                     } catch {
+                        completed = false
                         break
                     }
                 }
             }
-            tagIndexes[key] = TagIndex(tag: tag, novelIds: Array(ids), lastSync: Date())
+            tagIndexes[key] = TagIndex(tag: tag, novelIds: Array(ids), lastSync: completed ? Date() : existing?.lastSync)
             saveTagIndexes()
         }
     }
