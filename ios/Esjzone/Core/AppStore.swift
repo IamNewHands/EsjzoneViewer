@@ -53,10 +53,12 @@ final class AppStore {
         if !SessionStore.shared.hasCredentials(domain), let other = SessionStore.shared.loggedDomains.first {
             domain = other
         }
+        let storedEmail = SessionStore.shared.email(for: domain)
+        let authenticated = SessionStore.shared.hasCredentials(domain)
         currentDomain = domain
-        email = SessionStore.shared.email(for: domain)
-        isAuthenticated = SessionStore.shared.hasCredentials(domain)
-        profile = isAuthenticated ? Self.loadProfileCache(domain: domain, email: email) : nil
+        email = storedEmail
+        isAuthenticated = authenticated
+        profile = authenticated ? Self.loadProfileCache(domain: domain, email: storedEmail) : nil
         themeMode = ThemeMode(rawValue: defaults.string(forKey: "esj.themeMode") ?? "") ?? .system
         palette = Palette(rawValue: defaults.string(forKey: "esj.palette") ?? "") ?? .crimson
         showAdult = defaults.object(forKey: "esj.showAdult") as? Bool ?? true
