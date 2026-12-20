@@ -14,16 +14,18 @@ struct ProfileView: View {
         return "\(short) (\(build))"
     }
 
+    private var currentProfile: UserProfile? {
+        store.isLoggedIn ? store.profile : nil
+    }
+
     private var displayName: String {
-        if let name = profile?.name, !name.isEmpty { return name }
-        if let name = store.profile?.name, !name.isEmpty { return name }
+        if let name = currentProfile?.name, !name.isEmpty { return name }
         if store.isLoggedIn { return store.email ?? "ESJ 用户" }
         return "游客"
     }
 
     private var avatarURL: String {
-        if let url = profile?.avatarUrl, !url.isEmpty { return url }
-        if let url = store.profile?.avatarUrl, !url.isEmpty { return url }
+        if let url = currentProfile?.avatarUrl, !url.isEmpty { return url }
         return ""
     }
 
@@ -68,6 +70,12 @@ struct ProfileView: View {
                     await loadProfile(force: force)
                 }
             }
+            .onChange(of: store.isLoggedIn) { _, loggedIn in
+                profile = loggedIn ? store.profile : nil
+                if loggedIn && profile == nil {
+                    Task { await loadProfile(force: false) }
+                }
+            }
             .onChange(of: path.count) { oldValue, newValue in
                 if newValue < oldValue, store.profileNeedsRefresh {
                     store.profileNeedsRefresh = false
@@ -92,7 +100,7 @@ struct ProfileView: View {
                         .font(.title3.weight(.bold))
                     if store.isLoggedIn {
                         HStack(spacing: 6) {
-                            if let level = profile?.level, !level.isEmpty {
+                            if let level = currentProfile?.level, !level.isEmpty {
                                 TagPill(text: store.convert(level), color: store.palette.accent)
                             }
                             Text(store.email ?? store.currentDomain)
@@ -110,14 +118,14 @@ struct ProfileView: View {
             }
 
             if store.isLoggedIn {
-                if let exp = profile?.exp {
+                if let exp = currentProfile?.exp {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text("经验值")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            if let required = profile?.expRequired {
+                            if let required = currentProfile?.expRequired {
                                 Text("\(exp) / \(required)")
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
@@ -127,14 +135,14 @@ struct ProfileView: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
-                        if let required = profile?.expRequired, required > 0 {
+                        if let required = currentProfile?.expRequired, required > 0 {
                             ProgressView(value: min(Double(exp) / Double(required), 1))
                                 .tint(store.palette.accent)
                         }
                     }
                 }
                 HStack(spacing: 8) {
-                    if let registerDate = profile?.registerDate, !registerDate.isEmpty {
+                    if let registerDate = currentProfile?.registerDate, !registerDate.isEmpty {
                         Label("注册于 \(registerDate)", systemImage: "calendar")
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -360,6 +368,7 @@ struct ProfileView: View {
             }
             profile = loaded
             store.profile = loaded
+            store.cacheProfile(loaded)
             Diagnostics.log("Profile", "loaded force=\(force) avatarChanged=\(previousAvatar != loaded.avatarUrl) avatarEmpty=\(loaded.avatarUrl.isEmpty) url=\(loaded.avatarUrl)")
         } catch {
             Diagnostics.log("Profile", "load failed force=\(force): \((error as? EsjError)?.localizedDescription ?? error.localizedDescription)")

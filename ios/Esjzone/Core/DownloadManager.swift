@@ -10,10 +10,15 @@ struct DownloadProgressState: Equatable {
     var currentChapter: String = ""
     var isRunning: Bool = false
     var isPaused: Bool = false
+    var failedChapters: [String: String] = [:]
 
     var fraction: Double {
         guard total > 0 else { return 0 }
         return min(1, Double(completed + failed) / Double(total))
+    }
+
+    var firstFailureReason: String? {
+        failedChapters.values.first
     }
 }
 
@@ -206,6 +211,7 @@ final class DownloadManager {
             guard let self = self else { return }
             var downloaded = existing
             var failed = 0
+            var failures: [String: String] = [:]
             var index = 0
             let batchSize = 3
             while index < chapters.count {
@@ -213,33 +219,42 @@ final class DownloadManager {
                 let end = min(index + batchSize, chapters.count)
                 let batch = Array(chapters[index..<end])
                 let snapshot = downloaded
-                let results = await withTaskGroup(of: (Chapter, ChapterContent?).self) { group in
+                let results = await withTaskGroup(of: (Chapter, ChapterContent?, String?).self) { group in
                     for chapter in batch {
                         group.addTask {
-                            if snapshot.contains(chapter.url) { return (chapter, nil) }
-                            let content = try? await EsjzoneClient.shared.getChapter(
-                                auth: auth,
-                                chapter: chapter,
-                                novelUrl: key,
-                                forceRefresh: false,
-                                allowDownloaded: false
-                            )
-                            return (chapter, content)
+                            if snapshot.contains(chapter.url) { return (chapter, nil, nil) }
+                            do {
+                                let content = try await EsjzoneClient.shared.getChapter(
+                                    auth: auth,
+                                    chapter: chapter,
+                                    novelUrl: key,
+                                    forceRefresh: false,
+                                    allowDownloaded: false
+                                )
+                                return (chapter, content, nil)
+                            } catch {
+                                let message = (error as? EsjError)?.localizedDescription ?? error.localizedDescription
+                                return (chapter, nil, message)
+                            }
                         }
                     }
-                    var collected: [(Chapter, ChapterContent?)] = []
+                    var collected: [(Chapter, ChapterContent?, String?)] = []
                     for await result in group {
                         collected.append(result)
                     }
                     return collected
                 }
-                for (chapter, content) in results {
+                for (chapter, content, failure) in results {
                     if Task.isCancelled { break }
                     if let content = content {
                         Self.writeChapter(content, novelUrl: key, chapterUrl: chapter.url)
                         downloaded.insert(chapter.url)
+                        failures.removeValue(forKey: chapter.url)
                     } else if !downloaded.contains(chapter.url) {
                         failed += 1
+                        let message = failure ?? "未知错误"
+                        failures[chapter.url] = message
+                        Diagnostics.log("Download", "chapter failed \(chapter.name): \(message)")
                     }
                 }
                 if Task.isCancelled { break }
@@ -247,6 +262,7 @@ final class DownloadManager {
                 state.total = chapters.count
                 state.completed = downloaded.count
                 state.failed = failed
+                state.failedChapters = failures
                 state.currentChapter = batch.last?.name ?? state.currentChapter
                 state.isRunning = true
                 state.isPaused = false
@@ -260,13 +276,15 @@ final class DownloadManager {
                     totalChapters: chapters.count,
                     downloadedChapterUrls: Array(downloaded),
                     updatedAt: Date(),
-                    isComplete: false
+                    isComplete: false,
+                    failedChapters: failures.isEmpty ? nil : failures
                 )
                 Self.writeManifest(meta)
                 index = end
             }
 
             let cancelled = Task.isCancelled
+            let complete = !cancelled
             if !cancelled || self.pausedKeys.contains(key) || self.resumeRequests.contains(key) {
                 let meta = DownloadedNovelMeta(
                     novelUrl: key,
@@ -276,10 +294,12 @@ final class DownloadManager {
                     totalChapters: chapters.count,
                     downloadedChapterUrls: Array(downloaded),
                     updatedAt: Date(),
-                    isComplete: !cancelled
+                    isComplete: complete,
+                    failedChapters: failures.isEmpty ? nil : failures
                 )
                 Self.writeManifest(meta)
             }
+            Diagnostics.log("Download", "finished novel=\(detail.name) downloaded=\(downloaded.count)/\(chapters.count) failed=\(failed) complete=\(complete)")
 
             self.tasks[key] = nil
             if cancelled {
@@ -295,6 +315,7 @@ final class DownloadManager {
                     state.total = chapters.count
                     state.completed = downloaded.count
                     state.failed = failed
+                    state.failedChapters = failures
                     state.currentChapter = ""
                     state.isRunning = false
                     state.isPaused = true

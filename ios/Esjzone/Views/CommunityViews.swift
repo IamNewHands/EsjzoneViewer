@@ -818,6 +818,7 @@ final class ProfileEditModel {
             if var profile = store.profile {
                 profile.name = nickname
                 store.profile = profile
+                store.cacheProfile(profile)
             }
         }
         return result

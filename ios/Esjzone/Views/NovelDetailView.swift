@@ -324,10 +324,35 @@ struct NovelDetailView: View {
                         .lineLimit(1)
                 }
                 if state.failed > 0 {
-                    Text("有 \(state.failed) 章下载失败，可稍后继续下载")
+                    Text("有 \(state.failed) 章下载失败：\(state.firstFailureReason ?? "未知错误")")
                         .font(.caption2)
                         .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+            }
+            .padding(14)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        } else if let meta = (store.downloads.novels + store.downloads.incomplete).first(where: { $0.novelUrl == detail.url }),
+                  let failures = meta.failedChapters, !failures.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("有 \(failures.count) 章下载失败")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Button("重试") {
+                        DownloadManager.shared.download(detail: detail, auth: store.auth)
+                    }
+                    .font(.caption.weight(.medium))
+                }
+                if let reason = failures.values.first {
+                    Text("原因：\(reason)")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text("已下载 \(meta.downloadedChapterUrls.count)/\(max(meta.totalChapters, meta.downloadedChapterUrls.count)) 章")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
             .padding(14)
             .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))

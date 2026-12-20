@@ -56,6 +56,7 @@ final class AppStore {
         currentDomain = domain
         email = SessionStore.shared.email(for: domain)
         isAuthenticated = SessionStore.shared.hasCredentials(domain)
+        profile = isAuthenticated ? Self.loadProfileCache(domain: domain, email: email) : nil
         themeMode = ThemeMode(rawValue: defaults.string(forKey: "esj.themeMode") ?? "") ?? .system
         palette = Palette(rawValue: defaults.string(forKey: "esj.palette") ?? "") ?? .crimson
         showAdult = defaults.object(forKey: "esj.showAdult") as? Bool ?? true
@@ -120,10 +121,13 @@ final class AppStore {
     }
 
     func logout() async {
+        let previousDomain = currentDomain
+        let previousEmail = email
         for domain in SessionStore.shared.loggedDomains {
             await EsjzoneClient.shared.logout(domain: domain)
         }
         SessionStore.shared.clear()
+        Self.deleteProfileCache(domain: previousDomain, email: previousEmail)
         email = nil
         profile = nil
         guestMode = false
@@ -136,9 +140,29 @@ final class AppStore {
         currentDomain = domain
         email = SessionStore.shared.email(for: domain)
         isAuthenticated = SessionStore.shared.hasCredentials(domain)
-        profile = nil
+        profile = isAuthenticated ? Self.loadProfileCache(domain: domain, email: email) : nil
         UserDefaults.standard.set(domain, forKey: "esj.domain")
         if !isAuthenticated { guestMode = true }
+    }
+
+    // MARK: - Profile cache
+
+    private static func profileCacheName(domain: String, email: String?) -> String {
+        let raw = "\(domain)|\(email ?? "")"
+        let safe = raw.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression)
+        return "profile_\(safe).json"
+    }
+
+    private static func loadProfileCache(domain: String, email: String?) -> UserProfile? {
+        LocalStore.load(UserProfile.self, from: profileCacheName(domain: domain, email: email))
+    }
+
+    private static func deleteProfileCache(domain: String, email: String?) {
+        LocalStore.delete(profileCacheName(domain: domain, email: email))
+    }
+
+    func cacheProfile(_ profile: UserProfile) {
+        LocalStore.save(profile, to: Self.profileCacheName(domain: currentDomain, email: email))
     }
 
     func enterGuestMode() {

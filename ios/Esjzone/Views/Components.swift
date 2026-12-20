@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import ImageIO
+import CryptoKit
 
 // MARK: - Formatting
 
@@ -38,7 +39,9 @@ final class ImagePipeline: @unchecked Sendable {
     private let cache = NSCache<NSString, UIImage>()
     private let urlCache = NSCache<NSString, UIImage>()
     private let avatarCache = NSCache<NSString, UIImage>()
+    private let avatarDiskDirectory = LocalStore.rootDirectory.appendingPathComponent("avatars", isDirectory: true)
     private let lock = NSLock()
+    private var avatarDiskMisses = Set<String>()
     private var inFlight: [String: Task<UIImage?, Never>] = [:]
     private let session: URLSession
 
@@ -96,6 +99,41 @@ final class ImagePipeline: @unchecked Sendable {
         let key = Self.avatarIdentity(urlString)
         guard !key.isEmpty else { return }
         avatarCache.setObject(image, forKey: key as NSString, cost: image.decodedByteCost)
+    }
+
+    private func avatarDiskURL(for urlString: String) -> URL? {
+        let key = Self.avatarIdentity(urlString)
+        guard !key.isEmpty else { return nil }
+        let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        return avatarDiskDirectory.appendingPathComponent(digest + ".img")
+    }
+
+    func cachedAvatarFromDisk(for urlString: String) -> UIImage? {
+        let key = Self.avatarIdentity(urlString)
+        guard !key.isEmpty else { return nil }
+        if let cached = avatarCache.object(forKey: key as NSString) { return cached }
+        if lock.withLock({ avatarDiskMisses.contains(key) }) { return nil }
+        guard let file = avatarDiskURL(for: urlString),
+              let data = try? Data(contentsOf: file),
+              let image = UIImage(data: data) else {
+            lock.withLock { _ = avatarDiskMisses.insert(key) }
+            return nil
+        }
+        avatarCache.setObject(image, forKey: key as NSString, cost: image.decodedByteCost)
+        return image
+    }
+
+    func saveAvatarToDisk(_ image: UIImage, for urlString: String) {
+        let key = Self.avatarIdentity(urlString)
+        guard !key.isEmpty,
+              let file = avatarDiskURL(for: urlString),
+              let data = image.jpegData(compressionQuality: 0.9) else { return }
+        let directory = avatarDiskDirectory
+        lock.withLock { _ = avatarDiskMisses.remove(key) }
+        Task.detached(priority: .utility) {
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try? data.write(to: file, options: .atomic)
+        }
     }
 
     func image(url: URL, maxPixel: CGFloat) async -> UIImage? {
@@ -213,7 +251,7 @@ struct CachedAvatarView: View {
     private var displayImage: UIImage? {
         if store.lowDataMode { return nil }
         if let image { return image }
-        if let cached = ImagePipeline.shared.cachedAvatar(for: canonicalURL) { return cached }
+        if let cached = ImagePipeline.shared.cachedAvatarFromDisk(for: canonicalURL) { return cached }
         guard let key = cacheKey else { return nil }
         if let cached = ImagePipeline.shared.cachedImage(for: key) { return cached }
         return ImagePipeline.shared.cachedImage(forURL: canonicalURL)
@@ -225,6 +263,7 @@ struct CachedAvatarView: View {
         guard !target.isEmpty, let url = URL(string: target) else { return }
         let key = ImagePipeline.cacheKey(url: target, maxPixel: size, scale: UIScreen.main.scale)
         if let cached = ImagePipeline.shared.cachedAvatar(for: target)
+            ?? ImagePipeline.shared.cachedAvatarFromDisk(for: target)
             ?? ImagePipeline.shared.cachedImage(for: key)
             ?? ImagePipeline.shared.cachedImage(forURL: target) {
             ImagePipeline.shared.storeAvatar(cached, for: target)
@@ -245,6 +284,7 @@ struct CachedAvatarView: View {
         if Task.isCancelled { return }
         if let loaded {
             ImagePipeline.shared.storeAvatar(loaded, for: target)
+            ImagePipeline.shared.saveAvatarToDisk(loaded, for: target)
             image = loaded
         } else if image == nil {
             image = nil

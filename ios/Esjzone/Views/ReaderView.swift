@@ -441,7 +441,7 @@ private struct PageCurlOverlayView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UIImageView {
         let view = UIImageView(image: from)
-        view.contentMode = .scaleAspectFill
+        view.contentMode = .scaleToFill
         view.clipsToBounds = true
         view.isUserInteractionEnabled = false
         return view
@@ -456,14 +456,14 @@ private struct PageCurlOverlayView: UIViewRepresentable {
         }
         context.coordinator.started = true
         let transition = CATransition()
-        transition.duration = 0.55
+        transition.duration = 0.5
         transition.type = CATransitionType(rawValue: "pageCurl")
         transition.subtype = direction > 0 ? .fromRight : .fromLeft
         transition.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         uiView.layer.add(transition, forKey: "pageCurl")
         uiView.image = to
         let coordinator = context.coordinator
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.58) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.52) {
             guard !coordinator.finished else { return }
             coordinator.finished = true
             coordinator.onFinished?()
@@ -517,6 +517,14 @@ struct ReaderView: View {
 
             contentLayer
 
+            if curlActive, let from = curlFrom {
+                PageCurlOverlayView(from: from, to: curlTo, direction: curlDirection) {
+                    finishPageCurl()
+                }
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+            }
+
             if prefs.brightness < 1 {
                 Color.black
                     .opacity((1 - prefs.brightness) * 0.65)
@@ -528,13 +536,6 @@ struct ReaderView: View {
                     .opacity(0.10)
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
-            }
-
-            if curlActive, let from = curlFrom {
-                PageCurlOverlayView(from: from, to: curlTo, direction: curlDirection) {
-                    finishPageCurl()
-                }
-                .allowsHitTesting(false)
             }
 
             if model.showControls {
@@ -873,7 +874,7 @@ struct ReaderView: View {
             curlTo = nil
             curlActive = true
             scrollPosition.scrollTo(point: CGPoint(x: 0, y: target))
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                 guard curlActive else { return }
                 if let toImage = snapshotReader(afterUpdates: true) {
                     curlTo = toImage
@@ -892,14 +893,27 @@ struct ReaderView: View {
     }
 
     private func snapshotReader(afterUpdates: Bool) -> UIImage? {
-        guard let scrollView = scrollProbe.scrollView else { return nil }
-        let bounds = scrollView.bounds
-        guard bounds.width > 0, bounds.height > 0 else { return nil }
-        let renderer = UIGraphicsImageRenderer(bounds: bounds)
-        return renderer.image { context in
-            UIColor(background).setFill()
-            context.fill(bounds)
-            scrollView.drawHierarchy(in: bounds, afterScreenUpdates: afterUpdates)
+        guard let scrollView = scrollProbe.scrollView, let window = scrollView.window else { return nil }
+        let windowBounds = window.bounds
+        let contentBounds = scrollView.bounds
+        guard windowBounds.width > 0, windowBounds.height > 0,
+              contentBounds.width > 0, contentBounds.height > 0 else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = min(UIScreen.main.scale, 2)
+        format.opaque = true
+        let fillColor = UIColor(background).resolvedColor(with: window.traitCollection)
+        let contentRenderer = UIGraphicsImageRenderer(bounds: contentBounds, format: format)
+        let contentImage = contentRenderer.image { context in
+            fillColor.setFill()
+            context.fill(contentBounds)
+            scrollView.drawHierarchy(in: contentBounds, afterScreenUpdates: afterUpdates)
+        }
+        let frame = scrollView.convert(contentBounds, to: window)
+        let fullRenderer = UIGraphicsImageRenderer(bounds: windowBounds, format: format)
+        return fullRenderer.image { context in
+            fillColor.setFill()
+            context.fill(windowBounds)
+            contentImage.draw(in: frame)
         }
     }
 

@@ -99,6 +99,7 @@ final class HomeModel {
         let auth = store.auth
         for item in targets {
             guard !Task.isCancelled else { return }
+            guard !enrichedURLs.contains(item.url) else { continue }
             enrichedURLs.insert(item.url)
             do {
                 let enriched = try await EsjzoneClient.shared.enrichWeeklyPopular(auth: auth, item: item)

@@ -69,6 +69,12 @@ struct DownloadsView: View {
                                     Text("更新于 \(relativeDateText(meta.updatedAt))")
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
+                                    if let failures = meta.failedChapters, !failures.isEmpty, let reason = failures.values.first {
+                                        Text("有 \(failures.count) 章下载失败：\(reason)")
+                                            .font(.caption2)
+                                            .foregroundStyle(.orange)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
                                 }
                                 Spacer(minLength: 0)
                             }
@@ -144,9 +150,10 @@ struct DownloadsView: View {
                     .lineLimit(1)
             }
             if state.failed > 0 {
-                Text("有 \(state.failed) 章下载失败，可稍后继续下载")
+                Text("有 \(state.failed) 章下载失败：\(state.firstFailureReason ?? "未知错误")")
                     .font(.caption2)
                     .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.vertical, 4)
@@ -155,6 +162,7 @@ struct DownloadsView: View {
     private func pausedRow(_ meta: DownloadedNovelMeta) -> some View {
         let completed = meta.downloadedChapterUrls.count
         let total = max(meta.totalChapters, completed)
+        let failures = meta.failedChapters ?? [:]
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(meta.title)
@@ -170,6 +178,12 @@ struct DownloadsView: View {
                 .font(.caption)
             }
             ProgressView(value: total > 0 ? min(1, Double(completed) / Double(total)) : 0)
+            if let reason = failures.values.first {
+                Text("有 \(failures.count) 章下载失败：\(reason)")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(.vertical, 4)
         .swipeActions(edge: .trailing) {
