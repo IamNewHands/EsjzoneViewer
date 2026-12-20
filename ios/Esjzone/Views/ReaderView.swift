@@ -464,8 +464,11 @@ private final class PageCurlHostController: UIViewController {
     private func markReadyIfNeeded() {
         guard !isReady, view.window != nil, view.bounds.width > 0, view.bounds.height > 0 else { return }
         isReady = true
-        onReady?()
+        let callback = onReady
         onReady = nil
+        DispatchQueue.main.async {
+            callback?()
+        }
     }
 }
 
@@ -474,15 +477,18 @@ private struct PageCurlContainer: UIViewControllerRepresentable {
     let to: UIImage?
     let direction: Int
     let background: Color
+    let onReady: () -> Void
     let onFinished: () -> Void
 
     final class Coordinator: NSObject, UIPageViewControllerDataSource {
         var started = false
         var finished = false
+        var notifiedReady = false
         var currentVC: UIViewController?
         var nextVC: UIViewController?
         var pendingTarget: UIViewController?
         var pendingDirection: UIPageViewController.NavigationDirection = .forward
+        var onReady: (() -> Void)?
         var onFinished: (() -> Void)?
         weak var host: PageCurlHostController?
 
@@ -496,6 +502,14 @@ private struct PageCurlContainer: UIViewControllerRepresentable {
 
         func pageViewController(_ pageViewController: UIPageViewController, spineLocationFor orientation: UIInterfaceOrientation) -> UIPageViewController.SpineLocation {
             .min
+        }
+
+        func hostDidBecomeReady() {
+            if !notifiedReady {
+                notifiedReady = true
+                onReady?()
+            }
+            startIfReady()
         }
 
         func startIfReady() {
@@ -533,8 +547,9 @@ private struct PageCurlContainer: UIViewControllerRepresentable {
         context.coordinator.currentVC = first
         pageVC.setViewControllers([first], direction: .forward, animated: false, completion: nil)
         let host = PageCurlHostController(pageVC: pageVC)
+        context.coordinator.onReady = onReady
         host.onReady = { [weak coordinator = context.coordinator] in
-            coordinator?.startIfReady()
+            coordinator?.hostDidBecomeReady()
         }
         context.coordinator.host = host
         return host
@@ -542,6 +557,7 @@ private struct PageCurlContainer: UIViewControllerRepresentable {
 
     func updateUIViewController(_ uiViewController: PageCurlHostController, context: Context) {
         let coordinator = context.coordinator
+        coordinator.onReady = onReady
         coordinator.onFinished = onFinished
         guard !coordinator.started, coordinator.pendingTarget == nil, let to = to else { return }
         let target = PageImageController(image: to, fillColor: UIColor(background))
@@ -604,6 +620,7 @@ struct ReaderView: View {
     @State private var curlActive = false
     @State private var curlFrom: UIImage?
     @State private var curlTo: UIImage?
+    @State private var curlScrollTarget: CGFloat?
     @State private var curlDirection = 0
 
     init(route: ReaderRoute) {
@@ -631,9 +648,14 @@ struct ReaderView: View {
             contentLayer
 
             if curlActive, let from = curlFrom {
-                PageCurlContainer(from: from, to: curlTo, direction: curlDirection, background: background) {
-                    finishPageCurl()
-                }
+                PageCurlContainer(
+                    from: from,
+                    to: curlTo,
+                    direction: curlDirection,
+                    background: background,
+                    onReady: { startCurlScroll() },
+                    onFinished: { finishPageCurl() }
+                )
                 .clipped()
                 .allowsHitTesting(false)
             }
@@ -986,15 +1008,21 @@ struct ReaderView: View {
             }
             curlFrom = fromImage
             curlTo = nil
+            curlScrollTarget = target
             curlActive = true
-            scrollPosition.scrollTo(point: CGPoint(x: 0, y: target))
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                guard curlActive else { return }
-                if let toImage = snapshotReader(afterUpdates: true) {
-                    curlTo = toImage
-                } else {
-                    finishPageCurl()
-                }
+        }
+    }
+
+    private func startCurlScroll() {
+        guard curlActive, let target = curlScrollTarget else { return }
+        curlScrollTarget = nil
+        scrollPosition.scrollTo(point: CGPoint(x: 0, y: target))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            guard curlActive else { return }
+            if let toImage = snapshotReader(afterUpdates: true) {
+                curlTo = toImage
+            } else {
+                finishPageCurl()
             }
         }
     }
@@ -1003,6 +1031,7 @@ struct ReaderView: View {
         curlActive = false
         curlFrom = nil
         curlTo = nil
+        curlScrollTarget = nil
         isPageTurning = false
     }
 
