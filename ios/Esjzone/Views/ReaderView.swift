@@ -442,9 +442,11 @@ private final class PageCurlHostController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        view.clipsToBounds = true
         addChild(pageVC)
         pageVC.view.frame = view.bounds
         pageVC.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        pageVC.view.clipsToBounds = true
         view.addSubview(pageVC.view)
         pageVC.didMove(toParent: self)
     }
@@ -632,7 +634,7 @@ struct ReaderView: View {
                 PageCurlContainer(from: from, to: curlTo, direction: curlDirection, background: background) {
                     finishPageCurl()
                 }
-                .ignoresSafeArea()
+                .clipped()
                 .allowsHitTesting(false)
             }
 
@@ -1005,27 +1007,18 @@ struct ReaderView: View {
     }
 
     private func snapshotReader(afterUpdates: Bool) -> UIImage? {
-        guard let scrollView = scrollProbe.scrollView, let window = scrollView.window else { return nil }
-        let windowBounds = window.bounds
-        let contentBounds = scrollView.bounds
-        guard windowBounds.width > 0, windowBounds.height > 0,
-              contentBounds.width > 0, contentBounds.height > 0 else { return nil }
+        guard let scrollView = scrollProbe.scrollView else { return nil }
+        let bounds = scrollView.bounds
+        guard bounds.width > 0, bounds.height > 0 else { return nil }
         let format = UIGraphicsImageRendererFormat()
         format.scale = min(UIScreen.main.scale, 2)
         format.opaque = true
-        let fillColor = UIColor(background).resolvedColor(with: window.traitCollection)
-        let contentRenderer = UIGraphicsImageRenderer(bounds: contentBounds, format: format)
-        let contentImage = contentRenderer.image { context in
+        let fillColor = UIColor(background).resolvedColor(with: scrollView.traitCollection)
+        let renderer = UIGraphicsImageRenderer(bounds: bounds, format: format)
+        return renderer.image { context in
             fillColor.setFill()
-            context.fill(contentBounds)
-            scrollView.drawHierarchy(in: contentBounds, afterScreenUpdates: afterUpdates)
-        }
-        let frame = scrollView.convert(contentBounds, to: window)
-        let fullRenderer = UIGraphicsImageRenderer(bounds: windowBounds, format: format)
-        return fullRenderer.image { context in
-            fillColor.setFill()
-            context.fill(windowBounds)
-            contentImage.draw(in: frame)
+            context.fill(bounds)
+            scrollView.drawHierarchy(in: bounds, afterScreenUpdates: afterUpdates)
         }
     }
 
