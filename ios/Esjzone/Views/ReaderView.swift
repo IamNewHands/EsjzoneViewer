@@ -1081,20 +1081,33 @@ struct ReaderView: View {
             Diagnostics.log("PageCurl", "snapshot(\(afterUpdates)) nil: bounds=\(bounds)")
             return nil
         }
-        // 翻页浮层位于安全区内，快照同样只截取安全区可见范围，避免缩放导致段间距与文字跳动
+        // 翻页浮层位于安全区内，快照只保留安全区可见范围
         let visible = bounds.inset(by: scrollView.safeAreaInsets)
         guard visible.width > 0, visible.height > 0 else { return nil }
         let format = UIGraphicsImageRendererFormat()
-        format.scale = min(UIScreen.main.scale, 2)
+        format.scale = UIScreen.main.scale
         format.opaque = true
         let fillColor = UIColor(background).resolvedColor(with: scrollView.traitCollection)
-        let renderer = UIGraphicsImageRenderer(bounds: visible, format: format)
-        let image = renderer.image { context in
+        // 先按完整 bounds 抓取再裁切：drawHierarchy 传入子矩形时会把内容缩放填入导致字体与段间距被压缩
+        let renderer = UIGraphicsImageRenderer(bounds: bounds, format: format)
+        let fullImage = renderer.image { context in
             fillColor.setFill()
-            context.fill(visible)
-            scrollView.drawHierarchy(in: visible, afterScreenUpdates: afterUpdates)
+            context.fill(bounds)
+            scrollView.drawHierarchy(in: bounds, afterScreenUpdates: afterUpdates)
         }
-        Diagnostics.log("PageCurl", "snapshot(\(afterUpdates)) frame=\(scrollView.frame) bounds=\(bounds) offset=\(scrollView.contentOffset) contentSize=\(scrollView.contentSize) adjustedInset=\(scrollView.adjustedContentInset) safeInset=\(scrollView.safeAreaInsets) visible=\(visible) image=\(image.size)@\(image.scale) window=\(scrollView.window?.bounds ?? .zero)")
+        let scale = fullImage.scale
+        let cropRect = CGRect(
+            x: (visible.minX - bounds.minX) * scale,
+            y: (visible.minY - bounds.minY) * scale,
+            width: visible.width * scale,
+            height: visible.height * scale
+        ).integral
+        guard let cropped = fullImage.cgImage?.cropping(to: cropRect) else {
+            Diagnostics.log("PageCurl", "snapshot(\(afterUpdates)) crop failed full=\(fullImage.size)@\(scale) crop=\(cropRect)")
+            return nil
+        }
+        let image = UIImage(cgImage: cropped, scale: scale, orientation: .up)
+        Diagnostics.log("PageCurl", "snapshot(\(afterUpdates)) frame=\(scrollView.frame) bounds=\(bounds) offset=\(scrollView.contentOffset) contentSize=\(scrollView.contentSize) adjustedInset=\(scrollView.adjustedContentInset) safeInset=\(scrollView.safeAreaInsets) visible=\(visible) full=\(fullImage.size)@\(scale) crop=\(cropRect) image=\(image.size)@\(image.scale) window=\(scrollView.window?.bounds ?? .zero)")
         return image
     }
 
