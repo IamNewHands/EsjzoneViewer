@@ -425,6 +425,48 @@ private struct ReaderScrollProbe: UIViewRepresentable {
     }
 }
 
+private final class PageCurlHostController: UIViewController {
+    let pageVC: UIPageViewController
+    var onReady: (() -> Void)?
+    private(set) var isReady = false
+
+    init(pageVC: UIPageViewController) {
+        self.pageVC = pageVC
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        addChild(pageVC)
+        pageVC.view.frame = view.bounds
+        pageVC.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(pageVC.view)
+        pageVC.didMove(toParent: self)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        markReadyIfNeeded()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        markReadyIfNeeded()
+    }
+
+    private func markReadyIfNeeded() {
+        guard !isReady, view.window != nil, view.bounds.width > 0, view.bounds.height > 0 else { return }
+        isReady = true
+        onReady?()
+        onReady = nil
+    }
+}
+
 private struct PageCurlContainer: UIViewControllerRepresentable {
     let from: UIImage
     let to: UIImage?
@@ -437,7 +479,10 @@ private struct PageCurlContainer: UIViewControllerRepresentable {
         var finished = false
         var currentVC: UIViewController?
         var nextVC: UIViewController?
+        var pendingTarget: UIViewController?
+        var pendingDirection: UIPageViewController.NavigationDirection = .forward
         var onFinished: (() -> Void)?
+        weak var host: PageCurlHostController?
 
         func pageViewController(_ pageViewController: UIPageViewController, viewControllerBefore viewController: UIViewController) -> UIViewController? {
             viewController === nextVC ? currentVC : nil
@@ -451,6 +496,22 @@ private struct PageCurlContainer: UIViewControllerRepresentable {
             .min
         }
 
+        func startIfReady() {
+            guard !started, let target = pendingTarget, let host = host,
+                  host.isReady, host.view.window != nil else { return }
+            started = true
+            pendingTarget = nil
+            host.pageVC.setViewControllers(
+                [target],
+                direction: pendingDirection,
+                animated: true
+            ) { [weak self] _ in
+                DispatchQueue.main.async {
+                    self?.finish()
+                }
+            }
+        }
+
         func finish() {
             guard !finished else { return }
             finished = true
@@ -460,7 +521,7 @@ private struct PageCurlContainer: UIViewControllerRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIViewController(context: Context) -> UIPageViewController {
+    func makeUIViewController(context: Context) -> PageCurlHostController {
         let fillColor = UIColor(background)
         let pageVC = UIPageViewController(transitionStyle: .pageCurl, navigationOrientation: .horizontal, options: nil)
         pageVC.loadViewIfNeeded()
@@ -469,25 +530,23 @@ private struct PageCurlContainer: UIViewControllerRepresentable {
         let first = PageImageController(image: from, fillColor: fillColor)
         context.coordinator.currentVC = first
         pageVC.setViewControllers([first], direction: .forward, animated: false, completion: nil)
-        return pageVC
+        let host = PageCurlHostController(pageVC: pageVC)
+        host.onReady = { [weak coordinator = context.coordinator] in
+            coordinator?.startIfReady()
+        }
+        context.coordinator.host = host
+        return host
     }
 
-    func updateUIViewController(_ uiViewController: UIPageViewController, context: Context) {
+    func updateUIViewController(_ uiViewController: PageCurlHostController, context: Context) {
         let coordinator = context.coordinator
         coordinator.onFinished = onFinished
-        guard !coordinator.started, let to = to else { return }
-        coordinator.started = true
+        guard !coordinator.started, coordinator.pendingTarget == nil, let to = to else { return }
         let target = PageImageController(image: to, fillColor: UIColor(background))
         coordinator.nextVC = target
-        uiViewController.setViewControllers(
-            [target],
-            direction: direction > 0 ? .forward : .reverse,
-            animated: true
-        ) { [weak coordinator] _ in
-            DispatchQueue.main.async {
-                coordinator?.finish()
-            }
-        }
+        coordinator.pendingTarget = target
+        coordinator.pendingDirection = direction > 0 ? .forward : .reverse
+        coordinator.startIfReady()
     }
 }
 
@@ -755,6 +814,7 @@ struct ReaderView: View {
                 }
                 .id(model.chapter.url)
                 .scrollIndicators(.hidden)
+                .scrollEdgeEffectHidden(true)
                 .scrollPosition($scrollPosition)
                 .offset(x: pageTurnOffset)
                 .opacity(pageTurnOpacity)
