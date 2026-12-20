@@ -425,49 +425,101 @@ private struct ReaderScrollProbe: UIViewRepresentable {
     }
 }
 
-private struct PageCurlOverlayView: UIViewRepresentable {
+private struct PageCurlContainer: UIViewControllerRepresentable {
     let from: UIImage
     let to: UIImage?
     let direction: Int
+    let background: Color
     let onFinished: () -> Void
 
-    final class Coordinator {
+    final class Coordinator: NSObject, UIPageViewControllerDataSource {
         var started = false
         var finished = false
+        var currentVC: UIViewController?
+        var nextVC: UIViewController?
         var onFinished: (() -> Void)?
+
+        func pageViewController(_ pageViewController: UIPageViewController, viewControllerBefore viewController: UIViewController) -> UIViewController? {
+            viewController === nextVC ? currentVC : nil
+        }
+
+        func pageViewController(_ pageViewController: UIPageViewController, viewControllerAfter viewController: UIViewController) -> UIViewController? {
+            viewController === currentVC ? nextVC : nil
+        }
+
+        func pageViewController(_ pageViewController: UIPageViewController, spineLocationFor orientation: UIInterfaceOrientation) -> UIPageViewController.SpineLocation {
+            .min
+        }
+
+        func finish() {
+            guard !finished else { return }
+            finished = true
+            onFinished?()
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIView(context: Context) -> UIImageView {
-        let view = UIImageView(image: from)
-        view.contentMode = .scaleToFill
-        view.clipsToBounds = true
-        view.isUserInteractionEnabled = false
-        return view
+    func makeUIViewController(context: Context) -> UIPageViewController {
+        let fillColor = UIColor(background)
+        let pageVC = UIPageViewController(transitionStyle: .pageCurl, navigationOrientation: .horizontal, options: nil)
+        pageVC.loadViewIfNeeded()
+        pageVC.dataSource = context.coordinator
+        pageVC.view.backgroundColor = fillColor
+        let first = PageImageController(image: from, fillColor: fillColor)
+        context.coordinator.currentVC = first
+        pageVC.setViewControllers([first], direction: .forward, animated: false, completion: nil)
+        return pageVC
     }
 
-    func updateUIView(_ uiView: UIImageView, context: Context) {
-        context.coordinator.onFinished = onFinished
-        guard !context.coordinator.started else { return }
-        guard let to = to else {
-            uiView.image = from
-            return
-        }
-        context.coordinator.started = true
-        let transition = CATransition()
-        transition.duration = 0.5
-        transition.type = CATransitionType(rawValue: "pageCurl")
-        transition.subtype = direction > 0 ? .fromRight : .fromLeft
-        transition.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        uiView.layer.add(transition, forKey: "pageCurl")
-        uiView.image = to
+    func updateUIViewController(_ uiViewController: UIPageViewController, context: Context) {
         let coordinator = context.coordinator
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.52) {
-            guard !coordinator.finished else { return }
-            coordinator.finished = true
-            coordinator.onFinished?()
+        coordinator.onFinished = onFinished
+        guard !coordinator.started, let to = to else { return }
+        coordinator.started = true
+        let target = PageImageController(image: to, fillColor: UIColor(background))
+        coordinator.nextVC = target
+        uiViewController.setViewControllers(
+            [target],
+            direction: direction > 0 ? .forward : .reverse,
+            animated: true
+        ) { [weak coordinator] _ in
+            DispatchQueue.main.async {
+                coordinator?.finish()
+            }
         }
+    }
+}
+
+private final class PageImageController: UIViewController {
+    private let image: UIImage
+    private let fillColor: UIColor
+
+    init(image: UIImage, fillColor: UIColor) {
+        self.image = image
+        self.fillColor = fillColor
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = fillColor
+        let imageView = UIImageView(image: image)
+        imageView.contentMode = .scaleToFill
+        imageView.clipsToBounds = true
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(imageView)
+        NSLayoutConstraint.activate([
+            imageView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            imageView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            imageView.topAnchor.constraint(equalTo: view.topAnchor),
+            imageView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
     }
 }
 
@@ -518,7 +570,7 @@ struct ReaderView: View {
             contentLayer
 
             if curlActive, let from = curlFrom {
-                PageCurlOverlayView(from: from, to: curlTo, direction: curlDirection) {
+                PageCurlContainer(from: from, to: curlTo, direction: curlDirection, background: background) {
                     finishPageCurl()
                 }
                 .ignoresSafeArea()
