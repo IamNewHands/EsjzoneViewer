@@ -8,6 +8,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/iOS-26%2B-000000?logo=apple&amp;logoColor=white" alt="iOS 26 及以上">
+  <a href="https://github.com/IamNewHands/EsjzoneViewer/releases/latest"><img src="https://img.shields.io/badge/version-v1.2.15-blue" alt="最新版本"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue" alt="GPL-3.0"></a>
   <a href="https://github.com/IamNewHands/EsjzoneViewer"><img src="https://img.shields.io/badge/iOS%20Port-IamNewHands-red" alt="iOS 移植 IamNewHands"></a>
 </p>
@@ -15,11 +16,14 @@
 <p align="center">
   <a href="#features">功能特性</a> ·
   <a href="#download">下载与安装</a> ·
+  <a href="#changelog">更新日志</a> ·
   <a href="#usage-notes">使用与数据说明</a> ·
   <a href="#build">构建</a> ·
   <a href="https://github.com/IamNewHands/EsjzoneViewer/issues">反馈问题</a> ·
   <a href="#origin-and-rights">致谢与声明</a>
 </p>
+
+> 当前版本：**v1.2.15 最终定稿版**。功能开发已完成，后续以问题修复与兼容性维护为主。
 
 > **声明**：EsjzoneViewer iOS 是 ESJ Zone 的第三方 **iOS 原生客户端**，并非 ESJ Zone 官方应用。本仓库在 Android 源项目 [breakyuna/EsjzoneViewer](https://github.com/breakyuna/EsjzoneViewer) 与原始项目 [DeeChael/Esjzone](https://github.com/DeeChael/Esjzone) 的基础上，由 [IamNewHands](https://github.com/IamNewHands/EsjzoneViewer) 使用 SwiftUI 重制为 iOS 版本，遵循 [GPL-3.0](LICENSE) 开源协议；详见文末 [项目来源与权利声明](#origin-and-rights)。
 
@@ -46,8 +50,9 @@
 
 ### 📚 本地数据与辅助功能
 
-- **本地优先书架**：支持本地书架与云端收藏同步、历史记录、书签、阅读统计、离线下载与章节缓存。
-- **设置与诊断**：支持主题模式、强调色、简繁转换、低流量模式、标签过滤、缓存清理、应用内检查更新；内置诊断日志开关，可记录网络请求、朗读、点赞、头像缓存、首页轮播与我的贴文加载等排查信息（不记录密码、Cookie 或令牌）。
+- **本地优先书架**：支持本地书架与云端收藏同步、云端历史、本地阅读历史、段落书签、阅读统计、离线下载与章节缓存；离线下载仅在完成后归入「已下载」，失败章节展示原因并支持重试。
+- **设置与诊断**：支持主题模式、强调色、简繁转换、低流量模式、标签过滤、成人内容开关、缓存清理、应用内检查更新；内置诊断日志开关，可记录网络请求、朗读、点赞、头像缓存、首页轮播与我的贴文加载等排查信息（不记录密码、Cookie 或令牌）。
+- **更新与自签**：应用内检查更新，已安装 LCSign 时下载 `Esjzone-unsigned.ipa` 并调起系统打开方式菜单直接导入自签；未安装时跳转 GitHub Release 页面。
 - **双站点支持**：支持切换 `www.esjzone.cc` 与 `www.esjzone.one`，登录会话保存在系统 Keychain。
 
 <a id="download"></a>
@@ -59,9 +64,41 @@
 2. 使用 Sideloadly、AltStore、LCSign、ESign、爱思助手等工具自签安装（本项目不提供 App Store 版本，也不附带签名证书）。
 3. 在登录页选择可用站点：`www.esjzone.cc` 或 `www.esjzone.one`；登录后可同步书架与使用社区功能，也可使用游客模式仅浏览本地数据。
 
-> 💡 应用内「检查更新」在已安装 LCSign 时会下载 `Esjzone-unsigned.ipa` 并直接调起系统分享导入 LCSign；未安装时跳转 GitHub Release 页面。
+> 💡 应用内「检查更新」在已安装 LCSign 时会下载 `Esjzone-unsigned.ipa` 并直接调起系统打开方式菜单导入 LCSign；未安装时跳转 GitHub Release 页面。
 
-> 💡 Release 仅保留未签名的 `Esjzone-unsigned.ipa`；每次推送 `v*` 标签会触发 GitHub Actions 自动构建并更新对应 Release。
+> 💡 Release 仅保留未签名的 `Esjzone-unsigned.ipa`；每次推送 `v*` 标签会触发 GitHub Actions 自动构建并更新对应 Release。当前仅保留最新 Release，历史版本已合并至最新说明。
+
+<a id="changelog"></a>
+## 🗒️ 更新日志
+
+### v1.2.15 最终定稿版
+
+**新增功能**
+- 原生 SwiftUI + Liquid Glass 界面，适配 iOS 26/27。
+- 阅读器：上下滚动、左右滑动、仿真翻页、无动画四种翻页动画；九宫格、上下三等分、左右三等分点击区域；字体、字号、行距、段距、边距、亮度、护眼模式与简繁转换。
+- 后台朗读：系统 `AVSpeechSynthesizer`，支持锁屏与后台播放，灵动岛与控制中心可播放/暂停、切换上下章，章节结束后自动续读。
+- 互动：章节点赞与取消点赞、评论发表/回复/举报/删除、书籍讨论区、我的贴文/回覆、私信、系统消息、经验记录、错漏字回报与问题建议。
+- 发现：首页轮播、一周更新、最新翻译/原创、编辑推荐、分类、搜索历史、标签搜索、详情标签点击搜索、可配置标签过滤（默认 `TS`）与成人内容过滤。
+- 本地数据：本地优先书架与云端收藏同步、云端历史、段落书签、阅读统计、离线下载与章节缓存。
+- 更新：应用内检查更新，已安装 LCSign 时下载 IPA 并调起系统打开方式菜单导入自签，未安装时跳转 GitHub Release 页面。
+
+**优化与改进**
+- 延长页面缓存 TTL、合并同 URL 并发请求、减少重复刷新与轮播阻塞加载。
+- 个人资料与头像本地持久化，头像按路径缓存避免切换页面闪烁。
+- 仿真翻页采用原生 `UIPageViewController(.pageCurl)`，正文按安全区 1:1 快照，翻页时字体与段间距保持一致且不覆盖顶部灵动岛。
+- 离线下载仅在完成后归入「已下载」，失败章节展示原因并支持重试。
+- 新增诊断日志开关，记录请求路径、耗时与功能步骤（不记录密码、Cookie、令牌等凭据）。
+
+**问题修复**
+- 修复仿真翻页覆盖顶部灵动岛、先闪出下一页、字体与段间距缩放跳动、翻页动画消失。
+- 修复后台/锁屏朗读停止、切换章节未回到开头。
+- 修复云端历史标题栏浮动与缺少封面。
+- 修复从阅读历史直接进入小说后顶部标题栏无法跳转详情。
+- 修复 LCSign 导入更新空白页与自签流程。
+- 修复我的贴文加载超时、首页轮播封面缺失、个人资料重复刷新与头像闪烁。
+- 修复标签过滤索引同步时间、成人内容过滤与多处稳定性问题。
+
+> 历史版本（v1.0.0–v1.2.14）的变更已合并至上述说明，对应 Release 与标签已清理。
 
 <a id="usage-notes"></a>
 ## 📋 使用与数据说明
