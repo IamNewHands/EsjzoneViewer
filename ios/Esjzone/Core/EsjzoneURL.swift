@@ -108,6 +108,16 @@ enum EsjzoneURL {
         return copy.string ?? rawURL
     }
 
+    /// Stable identity shared by bookshelf and local history records: the detail
+    /// id when available, otherwise the canonical URL without host aliases.
+    static func novelIdentity(_ rawURL: String) -> String {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if let id = novelId(from: trimmed), !id.isEmpty { return "id:\(id)" }
+        let canonical = canonicalCacheURL(resolve(trimmed))
+        return canonical.isEmpty ? trimmed : canonical
+    }
+
     private static let novelIdRegex = try! NSRegularExpression(pattern: "/detail/(\\d{1,20})\\.html")
     private static let forumBoardDetailRegex = try! NSRegularExpression(pattern: "^/forum/[0-9]+/([0-9]+)$")
     private static let forumIdsRegex = try! NSRegularExpression(pattern: "/forum/(\\d+)/(\\d+)\\.html")

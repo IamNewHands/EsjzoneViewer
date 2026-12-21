@@ -87,12 +87,88 @@ final class AppStore {
             reader = ReaderPreferences()
         }
         commentsDescending = defaults.bool(forKey: "esj.commentsDescending")
-        bookshelf = LocalStore.load([BookshelfEntry].self, from: "bookshelf.json") ?? []
-        localHistory = LocalStore.load([LocalReadingRecord].self, from: "history.json") ?? []
+        let storedShelf = LocalStore.load([BookshelfEntry].self, from: "bookshelf.json") ?? []
+        let storedHistory = LocalStore.load([LocalReadingRecord].self, from: "history.json") ?? []
+        bookshelf = Self.deduplicatedBookshelf(storedShelf)
+        localHistory = Self.deduplicatedHistory(storedHistory)
         bookmarks = LocalStore.load([ReaderBookmark].self, from: "bookmarks.json") ?? []
         searchHistory = LocalStore.load([String].self, from: "search.json") ?? []
         readingStats = LocalStore.load([String: Double].self, from: "stats.json") ?? [:]
         DownloadManager.shared.load()
+        if bookshelf.count != storedShelf.count { saveBookshelf() }
+        if localHistory.count != storedHistory.count { saveHistory() }
+    }
+
+    private static func sameNovel(_ lhs: String, _ rhs: String) -> Bool {
+        let identity = EsjzoneURL.novelIdentity(lhs)
+        return !identity.isEmpty && identity == EsjzoneURL.novelIdentity(rhs)
+    }
+
+    private static func deduplicatedBookshelf(_ entries: [BookshelfEntry]) -> [BookshelfEntry] {
+        var result: [BookshelfEntry] = []
+        var indexByIdentity: [String: Int] = [:]
+        for entry in entries {
+            let identity = EsjzoneURL.novelIdentity(entry.url)
+            guard !identity.isEmpty else {
+                result.append(entry)
+                continue
+            }
+            if let index = indexByIdentity[identity] {
+                result[index] = mergedBookshelf(result[index], entry)
+            } else {
+                indexByIdentity[identity] = result.count
+                result.append(entry)
+            }
+        }
+        return result
+    }
+
+    private static func mergedBookshelf(_ keep: BookshelfEntry, _ other: BookshelfEntry) -> BookshelfEntry {
+        var merged = keep
+        let preferOther = other.updatedAt > keep.updatedAt
+        if merged.coverUrl.isEmpty || (preferOther && !other.coverUrl.isEmpty) {
+            merged.coverUrl = other.coverUrl
+        }
+        if (merged.author ?? "").isEmpty || (preferOther && !(other.author ?? "").isEmpty) {
+            merged.author = other.author
+        }
+        if let otherLatest = other.latestTitle, !otherLatest.isEmpty,
+           (merged.latestTitle ?? "").isEmpty || preferOther {
+            merged.latestTitle = otherLatest
+            merged.latestUrl = other.latestUrl ?? merged.latestUrl
+        }
+        if let otherRead = other.lastReadAt, otherRead > (merged.lastReadAt ?? .distantPast) {
+            merged.lastReadAt = otherRead
+        }
+        if merged.isAdult == nil { merged.isAdult = other.isAdult }
+        merged.pendingSync = merged.pendingSync || other.pendingSync
+        merged.updatedAt = max(merged.updatedAt, other.updatedAt)
+        return merged
+    }
+
+    private static func deduplicatedHistory(_ records: [LocalReadingRecord]) -> [LocalReadingRecord] {
+        var result: [LocalReadingRecord] = []
+        var indexByIdentity: [String: Int] = [:]
+        for record in records {
+            let identity = EsjzoneURL.novelIdentity(record.novelUrl)
+            guard !identity.isEmpty else {
+                result.append(record)
+                continue
+            }
+            if let index = indexByIdentity[identity] {
+                let keep = result[index]
+                var merged = keep.lastReadAt >= record.lastReadAt ? keep : record
+                merged.duration = keep.duration + record.duration
+                if merged.coverUrl.isEmpty {
+                    merged.coverUrl = keep.coverUrl.isEmpty ? record.coverUrl : keep.coverUrl
+                }
+                result[index] = merged
+            } else {
+                indexByIdentity[identity] = result.count
+                result.append(record)
+            }
+        }
+        return result.sorted { $0.lastReadAt > $1.lastReadAt }
     }
 
     // MARK: - Computed
@@ -452,7 +528,7 @@ final class AppStore {
     // MARK: - Bookshelf
 
     func isInBookshelf(_ url: String) -> Bool {
-        bookshelf.contains { $0.url == url }
+        bookshelf.contains { Self.sameNovel($0.url, url) }
     }
 
     private func saveBookshelf() {
@@ -469,7 +545,7 @@ final class AppStore {
         latestUrl: String? = nil,
         isAdult: Bool? = nil
     ) async -> Bool {
-        if let index = bookshelf.firstIndex(where: { $0.url == url }) {
+        if let index = bookshelf.firstIndex(where: { Self.sameNovel($0.url, url) }) {
             bookshelf.remove(at: index)
             saveBookshelf()
             if isLoggedIn {
@@ -495,7 +571,7 @@ final class AppStore {
             if isLoggedIn {
                 let ok = await EsjzoneClient.shared.toggleFavorite(auth: auth, novelURL: url)
                 if !ok {
-                    if let index = bookshelf.firstIndex(where: { $0.url == url }) {
+                    if let index = bookshelf.firstIndex(where: { Self.sameNovel($0.url, url) }) {
                         bookshelf[index].pendingSync = true
                         saveBookshelf()
                     }
@@ -507,8 +583,8 @@ final class AppStore {
     }
 
     func removeFromShelf(url: String) async {
-        guard let index = bookshelf.firstIndex(where: { $0.url == url }) else { return }
-        bookshelf.remove(at: index)
+        guard bookshelf.contains(where: { Self.sameNovel($0.url, url) }) else { return }
+        bookshelf.removeAll { Self.sameNovel($0.url, url) }
         saveBookshelf()
         if isLoggedIn {
             let ok = await EsjzoneClient.shared.toggleFavorite(auth: auth, novelURL: url)
@@ -521,7 +597,7 @@ final class AppStore {
         let cloud = try await EsjzoneClient.shared.fetchAllFavorites(auth: auth, forceRefresh: force)
         var changed = false
         for favorite in cloud {
-            if let index = bookshelf.firstIndex(where: { $0.url == favorite.url }) {
+            if let index = bookshelf.firstIndex(where: { Self.sameNovel($0.url, favorite.url) }) {
                 var entry = bookshelf[index]
                 if let latest = favorite.latestTitle, !latest.isEmpty, entry.latestTitle != latest {
                     entry.latestTitle = latest
@@ -559,10 +635,14 @@ final class AppStore {
         var seen = Set<String>()
         var targets: [(url: String, name: String)] = []
         for entry in bookshelf where entry.coverUrl.isEmpty {
-            if seen.insert(entry.url).inserted { targets.append((entry.url, entry.title)) }
+            let identity = EsjzoneURL.novelIdentity(entry.url)
+            guard !identity.isEmpty else { continue }
+            if seen.insert(identity).inserted { targets.append((entry.url, entry.title)) }
         }
         for record in localHistory where record.coverUrl.isEmpty {
-            if seen.insert(record.novelUrl).inserted { targets.append((record.novelUrl, record.novelName)) }
+            let identity = EsjzoneURL.novelIdentity(record.novelUrl)
+            guard !identity.isEmpty else { continue }
+            if seen.insert(identity).inserted { targets.append((record.novelUrl, record.novelName)) }
         }
         let pendingTargets = Array(targets.prefix(limit))
         guard !pendingTargets.isEmpty else { return }
@@ -597,11 +677,11 @@ final class AppStore {
             var changedShelf = false
             var changedHistory = false
             for (url, cover) in resolved {
-                if let index = self.bookshelf.firstIndex(where: { $0.url == url }), self.bookshelf[index].coverUrl.isEmpty {
+                for index in self.bookshelf.indices where self.bookshelf[index].coverUrl.isEmpty && Self.sameNovel(self.bookshelf[index].url, url) {
                     self.bookshelf[index].coverUrl = cover
                     changedShelf = true
                 }
-                if let index = self.localHistory.firstIndex(where: { $0.novelUrl == url }), self.localHistory[index].coverUrl.isEmpty {
+                for index in self.localHistory.indices where self.localHistory[index].coverUrl.isEmpty && Self.sameNovel(self.localHistory[index].novelUrl, url) {
                     self.localHistory[index].coverUrl = cover
                     changedHistory = true
                 }
@@ -613,7 +693,7 @@ final class AppStore {
     }
 
     func refreshShelfMetadata(from detail: NovelDetail) {
-        guard let index = bookshelf.firstIndex(where: { $0.url == detail.url }) else { return }
+        guard let index = bookshelf.firstIndex(where: { Self.sameNovel($0.url, detail.url) }) else { return }
         var entry = bookshelf[index]
         var changed = false
         if entry.coverUrl.isEmpty, !detail.coverUrl.isEmpty {
@@ -647,7 +727,7 @@ final class AppStore {
     }
 
     func historyRecord(for novelUrl: String) -> LocalReadingRecord? {
-        localHistory.first { $0.novelUrl == novelUrl }
+        localHistory.first { Self.sameNovel($0.novelUrl, novelUrl) }
     }
 
     func recordReading(
@@ -664,7 +744,7 @@ final class AppStore {
         elapsed: TimeInterval = 0
     ) {
         guard !novelUrl.isEmpty else { return }
-        let existing = localHistory.first { $0.novelUrl == novelUrl }
+        let existing = localHistory.first { Self.sameNovel($0.novelUrl, novelUrl) }
         let bookProgress: Double
         if totalChapters > 0 {
             bookProgress = min(1, (Double(chapterIndex) + progress) / Double(totalChapters))
@@ -673,7 +753,7 @@ final class AppStore {
         }
         let record = LocalReadingRecord(
             novelName: novelName,
-            novelUrl: novelUrl,
+            novelUrl: existing?.novelUrl ?? novelUrl,
             coverUrl: coverUrl.isEmpty ? (existing?.coverUrl ?? "") : coverUrl,
             chapterName: chapter.name,
             chapterUrl: chapter.url,
@@ -687,24 +767,26 @@ final class AppStore {
             duration: (existing?.duration ?? 0) + elapsed,
             isAdult: isAdult ?? existing?.isAdult
         )
-        localHistory.removeAll { $0.novelUrl == novelUrl }
+        localHistory.removeAll { Self.sameNovel($0.novelUrl, novelUrl) }
         localHistory.insert(record, at: 0)
         if localHistory.count > 300 {
             localHistory = Array(localHistory.prefix(300))
         }
         saveHistory()
 
-        if let index = bookshelf.firstIndex(where: { $0.url == novelUrl }) {
+        var changedShelf = false
+        for index in bookshelf.indices where Self.sameNovel(bookshelf[index].url, novelUrl) {
             bookshelf[index].lastReadAt = record.lastReadAt
-            saveBookshelf()
+            changedShelf = true
         }
+        if changedShelf { saveBookshelf() }
         if elapsed > 1 {
             addReadingTime(elapsed)
         }
     }
 
     func removeLocalHistory(novelUrl: String) {
-        localHistory.removeAll { $0.novelUrl == novelUrl }
+        localHistory.removeAll { Self.sameNovel($0.novelUrl, novelUrl) }
         saveHistory()
     }
 
