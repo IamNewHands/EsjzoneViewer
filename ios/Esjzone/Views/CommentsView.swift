@@ -61,11 +61,13 @@ struct CommentsView: View {
     @Environment(AppStore.self) private var store
     @State private var model = CommentsModel()
     @State private var draft = ""
+    @State private var descending = false
     @State private var replyTarget: Comment?
     @State private var reportTarget: Comment?
     @State private var deletingComment: Comment?
 
     var body: some View {
+        let orderedComments = descending ? Array(model.comments.reversed()) : model.comments
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
                 composer
@@ -81,10 +83,25 @@ struct CommentsView: View {
                     EmptyStateView(icon: "bubble.left.and.bubble.right", title: "暂无评论", message: "还没有人发表评论")
                         .frame(minHeight: 200)
                 } else {
+                    if !model.comments.isEmpty {
+                        HStack {
+                            Text(store.convert("共 \(model.comments.count) 条评论"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button {
+                                withAnimation(.snappy) { descending.toggle() }
+                            } label: {
+                                Label(descending ? "倒序" : "正序", systemImage: "arrow.up.arrow.down")
+                                    .font(.subheadline.weight(.medium))
+                            }
+                        }
+                        .padding(.horizontal, 4)
+                    }
                     VStack(spacing: 0) {
-                        ForEach(model.comments) { comment in
+                        ForEach(orderedComments) { comment in
                             commentBlock(comment)
-                            if comment.id != model.comments.last?.id {
+                            if comment.id != orderedComments.last?.id {
                                 Divider()
                             }
                         }

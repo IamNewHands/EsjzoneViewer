@@ -12,8 +12,13 @@ final class NovelDetailModel {
     var favoriteBusy = false
     var expandedDescription = false
     var descending = false
+    var commentsDescending = false
     var expandedSections = Set<String>()
     var comments: [Comment] = []
+
+    var orderedComments: [Comment] {
+        commentsDescending ? Array(comments.reversed()) : comments
+    }
 
     func load(store: AppStore, url: String, name: String, force: Bool = false) async {
         if isLoading { return }
@@ -125,29 +130,37 @@ struct NovelDetailView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    if let detail = model.detail {
-                        Button {
-                            Task { await model.toggleFavorite(store: store) }
-                        } label: {
-                            Label(model.isFavorite ? "取消收藏" : "收藏", systemImage: model.isFavorite ? "heart.slash" : "heart")
+                    let targetURL = model.detail?.url ?? url
+                    Button {
+                        Task { await model.toggleFavorite(store: store) }
+                    } label: {
+                        Label(model.isFavorite ? "取消收藏" : "收藏", systemImage: model.isFavorite ? "heart.slash" : "heart")
+                    }
+                    .disabled(model.detail == nil)
+                    Button {
+                        UIPasteboard.general.string = targetURL
+                        store.showToast("已复制链接")
+                    } label: {
+                        Label("复制链接", systemImage: "doc.on.doc")
+                    }
+                    .disabled(targetURL.isEmpty)
+                    if let link = URL(string: targetURL), !targetURL.isEmpty {
+                        ShareLink(item: link) {
+                            Label("分享", systemImage: "square.and.arrow.up")
                         }
-                        Button {
-                            UIPasteboard.general.string = detail.url
-                            store.showToast("已复制链接")
-                        } label: {
-                            Label("复制链接", systemImage: "doc.on.doc")
-                        }
-                        if let link = URL(string: detail.url) {
-                            ShareLink(item: link) {
-                                Label("分享", systemImage: "square.and.arrow.up")
-                            }
-                        }
-                        NavigationLink(value: AppRoute.web(url: detail.url)) {
+                        NavigationLink(value: AppRoute.web(url: targetURL)) {
                             Label("在浏览器中打开", systemImage: "safari")
                         }
                     }
+                    Button {
+                        Task { await model.load(store: store, url: url, name: name, force: true) }
+                    } label: {
+                        Label("刷新", systemImage: "arrow.clockwise")
+                    }
                 } label: {
                     Image(systemName: "ellipsis.circle")
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("更多操作")
             }
@@ -511,7 +524,16 @@ struct NovelDetailView: View {
     private func commentsSection(_ detail: NovelDetail) -> some View {
         let total = max(model.comments.count, detail.commentCount ?? 0)
         VStack(alignment: .leading, spacing: 10) {
-            SectionHeader("评论 · \(total)")
+            SectionHeader("评论 · \(total)") {
+                if !model.comments.isEmpty {
+                    Button {
+                        withAnimation(.snappy) { model.commentsDescending.toggle() }
+                    } label: {
+                        Label(model.commentsDescending ? "倒序" : "正序", systemImage: "arrow.up.arrow.down")
+                            .font(.subheadline.weight(.medium))
+                    }
+                }
+            }
             if model.comments.isEmpty {
                 Text("暂无评论，点击下方按钮发表第一条评论")
                     .font(.subheadline)
@@ -521,7 +543,7 @@ struct NovelDetailView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             } else {
-                let preview = Array(model.comments.prefix(3))
+                let preview = Array(model.orderedComments.prefix(3))
                 VStack(spacing: 0) {
                     ForEach(preview) { comment in
                         CommentRow(comment: comment)

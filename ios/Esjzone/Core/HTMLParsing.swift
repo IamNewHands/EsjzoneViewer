@@ -1211,20 +1211,42 @@ enum HTMLParsers {
             let title = nonEmptyString(link?.txt()) ?? nonEmptyString(body.txt()) ?? ""
             guard !title.isEmpty else { continue }
             let url = EsjzoneURL.resolve(href, base: baseURL)
-            let date = dateHTML
-                .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-                .replacingOccurrences(of: "&nbsp;", with: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let dateParts = forumCellParts(dateHTML)
+            let date = [dateParts.main, dateParts.desc]
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
                 .replacingOccurrences(of: "-", with: "/")
-            let replyText = lastReply
-                .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-                .replacingOccurrences(of: "&nbsp;", with: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let viewParts = forumCellParts(views)
+            let viewsText = viewParts.desc.isEmpty ? viewParts.main : viewParts.desc
+            let replyText = forumCellParts(lastReply).main
             let id = nonEmptyString(href) ?? title
             if !seen.insert(id).inserted { continue }
-            posts.append(ForumPost(id: id, title: title, url: url, date: date, views: views, lastReply: replyText))
+            posts.append(ForumPost(id: id, title: title, url: url, date: date, views: viewsText, lastReply: replyText))
         }
         return posts
+    }
+
+    private static func forumCellParts(_ html: String) -> (main: String, desc: String) {
+        let trimmed = html.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (main: "", desc: "") }
+        guard let fragment = try? SwiftSoup.parseBodyFragment(trimmed), let body = fragment.body() else {
+            let stripped = trimmed
+                .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+                .replacingOccurrences(of: "&nbsp;", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return (stripped, "")
+        }
+        let desc = (body.q1(".forum-desc")?.txt() ?? "")
+            .replacingOccurrences(of: "\u{00a0}", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var main = body.txt()
+        if !desc.isEmpty, let range = main.range(of: desc) {
+            main.removeSubrange(range)
+        }
+        main = main
+            .replacingOccurrences(of: "\u{00a0}", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (main, desc)
     }
 
     static func parseChatMessages(_ html: String, baseURL: String) -> [ChatMessageItem] {
