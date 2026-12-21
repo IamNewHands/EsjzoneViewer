@@ -27,6 +27,7 @@ final class AppStore {
     var tagIndexes: [String: TagIndex]
     var tagSyncing: Bool = false
     var reader: ReaderPreferences
+    var commentsDescending: Bool
 
     // MARK: - Local data
 
@@ -81,6 +82,7 @@ final class AppStore {
         } else {
             reader = ReaderPreferences()
         }
+        commentsDescending = defaults.bool(forKey: "esj.commentsDescending")
         bookshelf = LocalStore.load([BookshelfEntry].self, from: "bookshelf.json") ?? []
         localHistory = LocalStore.load([LocalReadingRecord].self, from: "history.json") ?? []
         bookmarks = LocalStore.load([ReaderBookmark].self, from: "bookmarks.json") ?? []
@@ -201,6 +203,11 @@ final class AppStore {
     func setChineseVariant(_ value: ChineseVariant) {
         chineseVariant = value
         UserDefaults.standard.set(value.rawValue, forKey: "esj.chineseVariant")
+    }
+
+    func setCommentsDescending(_ value: Bool) {
+        commentsDescending = value
+        UserDefaults.standard.set(value, forKey: "esj.commentsDescending")
     }
 
     func convert(_ text: String) -> String {

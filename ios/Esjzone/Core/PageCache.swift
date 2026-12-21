@@ -11,6 +11,7 @@ enum PageCacheTTL {
     static let profile: TimeInterval = 5 * 60
     static let accountList: TimeInterval = 5 * 60
     static let weeklyPopular: TimeInterval = 60 * 60
+    static let forum: TimeInterval = 30 * 60
 }
 
 private final class CacheBox: NSObject {
@@ -81,6 +82,24 @@ final class PageCache: @unchecked Sendable {
         guard let data = try? JSONEncoder().encode(entry) else { return }
         let url = fileURL(for: key)
         try? data.write(to: url, options: .atomic)
+    }
+
+    func readJSON<T: Decodable>(_ type: T.Type, key: String, maxAge: TimeInterval) -> T? {
+        guard let body = read(key: key, maxAge: maxAge),
+              let data = body.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    func readStaleJSON<T: Decodable>(_ type: T.Type, key: String) -> T? {
+        guard let body = readStale(key: key),
+              let data = body.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    func writeJSON<T: Encodable>(_ value: T, key: String) {
+        guard let data = try? JSONEncoder().encode(value),
+              let body = String(data: data, encoding: .utf8) else { return }
+        write(key: key, body: body)
     }
 
     func remove(key: String) {

@@ -12,13 +12,8 @@ final class NovelDetailModel {
     var favoriteBusy = false
     var expandedDescription = false
     var descending = false
-    var commentsDescending = false
     var expandedSections = Set<String>()
     var comments: [Comment] = []
-
-    var orderedComments: [Comment] {
-        commentsDescending ? Array(comments.reversed()) : comments
-    }
 
     func load(store: AppStore, url: String, name: String, force: Bool = false) async {
         if isLoading { return }
@@ -527,9 +522,11 @@ struct NovelDetailView: View {
             SectionHeader("评论 · \(total)") {
                 if !model.comments.isEmpty {
                     Button {
-                        withAnimation(.snappy) { model.commentsDescending.toggle() }
+                        withAnimation(.snappy) {
+                            store.setCommentsDescending(!store.commentsDescending)
+                        }
                     } label: {
-                        Label(model.commentsDescending ? "倒序" : "正序", systemImage: "arrow.up.arrow.down")
+                        Label(store.commentsDescending ? "倒序" : "正序", systemImage: "arrow.up.arrow.down")
                             .font(.subheadline.weight(.medium))
                     }
                 }
@@ -543,7 +540,8 @@ struct NovelDetailView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             } else {
-                let preview = Array(model.orderedComments.prefix(3))
+                let ordered = store.commentsDescending ? Array(model.comments.reversed()) : model.comments
+                let preview = Array(ordered.prefix(3))
                 VStack(spacing: 0) {
                     ForEach(preview) { comment in
                         CommentRow(comment: comment)

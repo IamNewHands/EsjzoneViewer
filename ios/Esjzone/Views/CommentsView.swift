@@ -61,13 +61,12 @@ struct CommentsView: View {
     @Environment(AppStore.self) private var store
     @State private var model = CommentsModel()
     @State private var draft = ""
-    @State private var descending = false
     @State private var replyTarget: Comment?
     @State private var reportTarget: Comment?
     @State private var deletingComment: Comment?
 
     var body: some View {
-        let orderedComments = descending ? Array(model.comments.reversed()) : model.comments
+        let orderedComments = store.commentsDescending ? Array(model.comments.reversed()) : model.comments
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
                 composer
@@ -90,9 +89,11 @@ struct CommentsView: View {
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Button {
-                                withAnimation(.snappy) { descending.toggle() }
+                                withAnimation(.snappy) {
+                                    store.setCommentsDescending(!store.commentsDescending)
+                                }
                             } label: {
-                                Label(descending ? "倒序" : "正序", systemImage: "arrow.up.arrow.down")
+                                Label(store.commentsDescending ? "倒序" : "正序", systemImage: "arrow.up.arrow.down")
                                     .font(.subheadline.weight(.medium))
                             }
                         }

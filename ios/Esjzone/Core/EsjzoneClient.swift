@@ -59,6 +59,12 @@ enum LoginOutcome {
     case failed(String)
 }
 
+private struct ForumThreadCachePayload: Codable {
+    var title: String
+    var blocks: [ReaderBlock]
+    var comments: [Comment]
+}
+
 private final class TempCookieJar {
     var cookies: [String: String] = [:]
 }
@@ -1206,46 +1212,78 @@ final class EsjzoneClient: @unchecked Sendable {
         let base = EsjzoneURL.baseForSession(auth)
         let resolved = EsjzoneURL.resolve(forumURL, base: base)
         guard !resolved.isEmpty else { throw EsjError.invalidURL }
-        let html = try await getPage(auth: auth, url: resolved, maxAge: PageCacheTTL.detail, forceRefresh: forceRefresh, kind: .generic)
-        var total = 0
-        if let doc = HTMLParsers.parseDocument(html, baseURL: resolved) {
-            let dataURL = doc.q1("#dataTable")?.attrT("data-url") ?? ""
-            if let raw = HTMLParsers.firstMatch(in: dataURL, pattern: "=([0-9]+)") {
-                total = Int(raw) ?? 0
-            }
+        let cacheKey = "forum-posts|" + pageCacheKey(auth: auth, url: resolved)
+        if !forceRefresh, let cached = PageCache.shared.readJSON([ForumPost].self, key: cacheKey, maxAge: PageCacheTTL.forum), !cached.isEmpty {
+            Diagnostics.log("Cache", "hit forum posts \(URL(string: resolved)?.path ?? resolved)")
+            return cached
         }
-        let totalRows = min(max(20, ((max(total, 1) + 19) / 20) * 20), 1000)
-        let limit = min(max(total, 20), 1000)
-        let token = (try? await requestAuthToken(auth: auth, url: resolved)) ?? ""
-        var components = URLComponents(string: base + "/inc/forum_list_data.php")
-        components?.queryItems = [
-            URLQueryItem(name: "totalRows", value: "\(totalRows)"),
-            URLQueryItem(name: "sort", value: "cdate"),
-            URLQueryItem(name: "order", value: "asc"),
-            URLQueryItem(name: "offset", value: "0"),
-            URLQueryItem(name: "limit", value: "\(limit)")
-        ]
-        guard let endpoint = components?.url?.absoluteString else { return [] }
-        let body = try await authorizedGet(url: endpoint, auth: auth, headers: ["Authorization": token, "Referer": resolved, "Origin": base])
-        guard let payload = jsonObject(body), intValue(payload["status"]) == 200 else { return [] }
-        let rawRows = (payload["rows"] as? [[String: Any]]) ?? []
-        return HTMLParsers.parseForumRows(rawRows, baseURL: resolved)
+        let stale = PageCache.shared.readStaleJSON([ForumPost].self, key: cacheKey).flatMap { $0.isEmpty ? nil : $0 }
+        do {
+            let html = try await getPage(auth: auth, url: resolved, maxAge: PageCacheTTL.detail, forceRefresh: forceRefresh, kind: .generic)
+            var total = 0
+            if let doc = HTMLParsers.parseDocument(html, baseURL: resolved) {
+                let dataURL = doc.q1("#dataTable")?.attrT("data-url") ?? ""
+                if let raw = HTMLParsers.firstMatch(in: dataURL, pattern: "=([0-9]+)") {
+                    total = Int(raw) ?? 0
+                }
+            }
+            let totalRows = min(max(20, ((max(total, 1) + 19) / 20) * 20), 1000)
+            let limit = min(max(total, 20), 1000)
+            let token = (try? await requestAuthToken(auth: auth, url: resolved)) ?? ""
+            var components = URLComponents(string: base + "/inc/forum_list_data.php")
+            components?.queryItems = [
+                URLQueryItem(name: "totalRows", value: "\(totalRows)"),
+                URLQueryItem(name: "sort", value: "cdate"),
+                URLQueryItem(name: "order", value: "asc"),
+                URLQueryItem(name: "offset", value: "0"),
+                URLQueryItem(name: "limit", value: "\(limit)")
+            ]
+            guard let endpoint = components?.url?.absoluteString else { return stale ?? [] }
+            let body = try await authorizedGet(url: endpoint, auth: auth, headers: ["Authorization": token, "Referer": resolved, "Origin": base])
+            guard let payload = jsonObject(body), intValue(payload["status"]) == 200 else {
+                return stale ?? []
+            }
+            let rawRows = (payload["rows"] as? [[String: Any]]) ?? []
+            let posts = HTMLParsers.parseForumRows(rawRows, baseURL: resolved)
+            if !posts.isEmpty {
+                PageCache.shared.writeJSON(posts, key: cacheKey)
+                return posts
+            }
+            return stale ?? posts
+        } catch {
+            if let stale { return stale }
+            throw error
+        }
     }
 
     func fetchForumThread(auth: AuthContext, url: String, forceRefresh: Bool = false) async throws -> (title: String, blocks: [ReaderBlock], comments: [Comment]) {
         let base = EsjzoneURL.baseForSession(auth)
         let resolved = EsjzoneURL.resolve(url, base: base)
         guard !resolved.isEmpty else { throw EsjError.invalidURL }
-        let html = try await getPage(auth: auth, url: resolved, maxAge: PageCacheTTL.detail, forceRefresh: forceRefresh, kind: .chapter)
-        guard let doc = HTMLParsers.parseDocument(html, baseURL: resolved) else { throw EsjError.parse("贴文解析失败") }
-        let title = doc.q1("h2")?.txt() ?? ""
-        let contentElement = HTMLParsers.selectChapterContent(doc) ?? doc.q1(".forum-content")
-        var blocks: [ReaderBlock] = []
-        if let contentElement = contentElement {
-            blocks = ContentParser.parseBlocks(from: contentElement, baseURL: resolved)
+        let cacheKey = "forum-thread|" + pageCacheKey(auth: auth, url: resolved)
+        if !forceRefresh, let cached = PageCache.shared.readJSON(ForumThreadCachePayload.self, key: cacheKey, maxAge: PageCacheTTL.forum) {
+            Diagnostics.log("Cache", "hit forum thread \(URL(string: resolved)?.path ?? resolved)")
+            return (cached.title, cached.blocks, cached.comments)
         }
-        let comments = HTMLParsers.parseComments(doc, baseURL: resolved)
-        return (title, blocks, comments)
+        do {
+            let html = try await getPage(auth: auth, url: resolved, maxAge: PageCacheTTL.detail, forceRefresh: forceRefresh, kind: .chapter)
+            guard let doc = HTMLParsers.parseDocument(html, baseURL: resolved) else { throw EsjError.parse("贴文解析失败") }
+            let title = doc.q1("h2")?.txt() ?? ""
+            let contentElement = HTMLParsers.selectChapterContent(doc) ?? doc.q1(".forum-content")
+            var blocks: [ReaderBlock] = []
+            if let contentElement = contentElement {
+                blocks = ContentParser.parseBlocks(from: contentElement, baseURL: resolved)
+            }
+            let comments = HTMLParsers.parseComments(doc, baseURL: resolved)
+            let payload = ForumThreadCachePayload(title: title, blocks: blocks, comments: comments)
+            PageCache.shared.writeJSON(payload, key: cacheKey)
+            return (title, blocks, comments)
+        } catch {
+            if let stale = PageCache.shared.readStaleJSON(ForumThreadCachePayload.self, key: cacheKey) {
+                return (stale.title, stale.blocks, stale.comments)
+            }
+            throw error
+        }
     }
 
     // MARK: - Account lists / messages
