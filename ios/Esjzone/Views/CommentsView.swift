@@ -99,7 +99,7 @@ struct CommentsView: View {
                         }
                         .padding(.horizontal, 4)
                     }
-                    VStack(spacing: 0) {
+                    LazyVStack(spacing: 0) {
                         ForEach(orderedComments) { comment in
                             commentBlock(comment)
                             if comment.id != orderedComments.last?.id {

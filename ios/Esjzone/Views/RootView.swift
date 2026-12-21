@@ -24,8 +24,8 @@ struct RootView: View {
         .animation(.easeInOut(duration: 0.35), value: store.isAuthenticated)
         .animation(.easeInOut(duration: 0.35), value: store.guestMode)
         .task {
-            try? await Task.sleep(nanoseconds: 700_000_000)
-            withAnimation(.easeOut(duration: 0.4)) {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            withAnimation(.easeOut(duration: 0.35)) {
                 showSplash = false
             }
         }

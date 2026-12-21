@@ -8,6 +8,7 @@ final class HomeModel {
     var isLoading = false
     var error: String?
     var enrichedURLs = Set<String>()
+    @ObservationIgnored private var snapshotTask: Task<Void, Never>?
 
     init() {
         if let url = Self.snapshotURL,
@@ -23,11 +24,16 @@ final class HomeModel {
     }
 
     private func saveSnapshot(_ snapshot: HomeData) {
-        let url = Self.snapshotURL
-        Task.detached(priority: .utility) {
-            guard let url = url, let raw = try? JSONEncoder().encode(snapshot) else { return }
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? raw.write(to: url, options: .atomic)
+        snapshotTask?.cancel()
+        snapshotTask = Task { [snapshot] in
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            guard !Task.isCancelled else { return }
+            let url = Self.snapshotURL
+            Task.detached(priority: .utility) {
+                guard let url = url, let raw = try? JSONEncoder().encode(snapshot) else { return }
+                try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? raw.write(to: url, options: .atomic)
+            }
         }
     }
 
@@ -97,23 +103,59 @@ final class HomeModel {
         }
         guard !targets.isEmpty else { return }
         let auth = store.auth
-        for item in targets {
-            guard !Task.isCancelled else { return }
-            guard !enrichedURLs.contains(item.url) else { continue }
-            enrichedURLs.insert(item.url)
-            do {
-                let enriched = try await EsjzoneClient.shared.enrichWeeklyPopular(auth: auth, item: item)
-                guard var latest = self.data,
-                      let index = latest.weeklyPopular.firstIndex(where: { $0.url == item.url }) else { continue }
-                latest.weeklyPopular[index] = enriched
-                self.data = latest
-                saveSnapshot(latest)
-                Diagnostics.log("Home", "carousel enriched #\(item.rank) cover=\(!enriched.coverUrl.isEmpty) preview=\(!enriched.descriptionPreview.isEmpty)")
-            } catch {
-                enrichedURLs.remove(item.url)
-                Diagnostics.log("Home", "carousel enrich #\(item.rank) failed: \((error as? EsjError)?.localizedDescription ?? error.localizedDescription)")
+        for item in targets { enrichedURLs.insert(item.url) }
+        var enrichedResults: [WeeklyPopular] = []
+        var failedURLs: [String] = []
+        await withTaskGroup(of: (WeeklyPopular, WeeklyPopular?)?.self) { group in
+            var nextIndex = 0
+            let maxConcurrent = 3
+            while nextIndex < maxConcurrent && nextIndex < targets.count {
+                let next = targets[nextIndex]
+                nextIndex += 1
+                group.addTask {
+                    guard !Task.isCancelled else { return nil }
+                    do {
+                        let enriched = try await EsjzoneClient.shared.enrichWeeklyPopular(auth: auth, item: next)
+                        return (next, enriched)
+                    } catch {
+                        return (next, nil)
+                    }
+                }
+            }
+            while let result = await group.next() {
+                if let (item, enriched) = result {
+                    if let enriched {
+                        enrichedResults.append(enriched)
+                        Diagnostics.log("Home", "carousel enriched #\(item.rank) cover=\(!enriched.coverUrl.isEmpty) preview=\(!enriched.descriptionPreview.isEmpty)")
+                    } else {
+                        failedURLs.append(item.url)
+                        Diagnostics.log("Home", "carousel enrich #\(item.rank) failed")
+                    }
+                }
+                if nextIndex < targets.count {
+                    let next = targets[nextIndex]
+                    nextIndex += 1
+                    group.addTask {
+                        guard !Task.isCancelled else { return nil }
+                        do {
+                            let enriched = try await EsjzoneClient.shared.enrichWeeklyPopular(auth: auth, item: next)
+                            return (next, enriched)
+                        } catch {
+                            return (next, nil)
+                        }
+                    }
+                }
             }
         }
+        for url in failedURLs { enrichedURLs.remove(url) }
+        guard !enrichedResults.isEmpty, var latest = self.data else { return }
+        for enriched in enrichedResults {
+            if let index = latest.weeklyPopular.firstIndex(where: { $0.url == enriched.url }) {
+                latest.weeklyPopular[index] = enriched
+            }
+        }
+        self.data = latest
+        saveSnapshot(latest)
     }
 }
 
@@ -210,7 +252,6 @@ struct HomeView: View {
             }
             .task {
                 await model.load(store: store)
-                await store.syncTagIndexes(force: false)
             }
         }
     }
@@ -396,7 +437,6 @@ struct NovelShelfSection: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
-        let visible = store.visibleCards(cards)
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader(title) {
                 if let seeAll = seeAll {
@@ -413,7 +453,7 @@ struct NovelShelfSection: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 14) {
-                    ForEach(visible) { card in
+                    ForEach(cards) { card in
                         NavigationLink(value: AppRoute.novel(url: card.url, name: card.name)) {
                             NovelGridCard(card: card, width: 112)
                         }

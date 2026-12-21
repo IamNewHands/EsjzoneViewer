@@ -14,6 +14,11 @@ final class NovelDetailModel {
     var descending = false
     var expandedSections = Set<String>()
     var comments: [Comment] = []
+    @ObservationIgnored private var detailVersion = 0
+    @ObservationIgnored private var cachedOrderedChapters: [Chapter] = []
+    @ObservationIgnored private var cachedOrderedVersion = -1
+    @ObservationIgnored private var cachedTocRows: [DetailTocRow] = []
+    @ObservationIgnored private var cachedTocKey = ""
 
     func load(store: AppStore, url: String, name: String, force: Bool = false) async {
         if isLoading { return }
@@ -21,6 +26,7 @@ final class NovelDetailModel {
         error = nil
         do {
             let loaded = try await EsjzoneClient.shared.fetchNovelDetail(auth: store.auth, url: url, name: name, forceRefresh: force)
+            detailVersion += 1
             detail = loaded
             isFavorite = store.isInBookshelf(loaded.url) || loaded.isFavorite
             comments = loaded.comments
@@ -45,13 +51,14 @@ final class NovelDetailModel {
     func toggleFavorite(store: AppStore) async {
         guard let detail = detail, !favoriteBusy else { return }
         favoriteBusy = true
+        let latestChapter = orderedChapters(for: detail).last
         let newValue = await store.toggleShelf(
             title: detail.name,
             url: detail.url,
             coverUrl: detail.coverUrl,
             author: detail.author.isEmpty ? nil : detail.author,
-            latestTitle: detail.orderedChapters.last?.name,
-            latestUrl: detail.orderedChapters.last?.url,
+            latestTitle: latestChapter?.name,
+            latestUrl: latestChapter?.url,
             isAdult: detail.isAdult
         )
         isFavorite = newValue
@@ -73,6 +80,35 @@ final class NovelDetailModel {
             copy.chapters = Array(section.chapters.reversed())
             return copy
         }
+    }
+
+    func orderedChapters(for detail: NovelDetail) -> [Chapter] {
+        if cachedOrderedVersion == detailVersion { return cachedOrderedChapters }
+        let chapters = detail.sections.flatMap { $0.chapters }
+        cachedOrderedChapters = chapters
+        cachedOrderedVersion = detailVersion
+        return chapters
+    }
+
+    func tocRows(for detail: NovelDetail) -> [DetailTocRow] {
+        let expandedKey = expandedSections.sorted().joined(separator: ",")
+        let key = "\(detailVersion)|\(descending)|\(expandedKey)"
+        if key == cachedTocKey { return cachedTocRows }
+        var rows: [DetailTocRow] = []
+        for section in orderedSections(from: detail) {
+            if let title = section.title {
+                let expanded = expandedSections.contains(section.id)
+                rows.append(.section(id: section.id, title: title, count: section.chapters.count, expanded: expanded))
+                if expanded {
+                    rows.append(contentsOf: section.chapters.map { DetailTocRow.chapter($0) })
+                }
+            } else {
+                rows.append(contentsOf: section.chapters.map { DetailTocRow.chapter($0) })
+            }
+        }
+        cachedTocKey = key
+        cachedTocRows = rows
+        return rows
     }
 }
 
@@ -379,22 +415,6 @@ struct NovelDetailView: View {
         return !sections.isEmpty && sections.allSatisfy { model.expandedSections.contains($0.id) }
     }
 
-    private func tocRows(_ detail: NovelDetail) -> [DetailTocRow] {
-        var rows: [DetailTocRow] = []
-        for section in model.orderedSections(from: detail) {
-            if let title = section.title {
-                let expanded = model.expandedSections.contains(section.id)
-                rows.append(.section(id: section.id, title: title, count: section.chapters.count, expanded: expanded))
-                if expanded {
-                    rows.append(contentsOf: section.chapters.map { DetailTocRow.chapter($0) })
-                }
-            } else {
-                rows.append(contentsOf: section.chapters.map { DetailTocRow.chapter($0) })
-            }
-        }
-        return rows
-    }
-
     @ViewBuilder
     private func tocSection(_ detail: NovelDetail) -> some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -428,7 +448,7 @@ struct NovelDetailView: View {
                     .padding(.vertical, 8)
             } else {
                 let currentURL = store.historyRecord(for: detail.url)?.chapterUrl
-                ForEach(tocRows(detail)) { row in
+                ForEach(model.tocRows(for: detail)) { row in
                     switch row {
                     case .section(let id, let title, let count, let expanded):
                         Button {
@@ -573,7 +593,7 @@ struct NovelDetailView: View {
     // MARK: - Reader route helpers
 
     private func selectedChapter(_ detail: NovelDetail) -> Chapter? {
-        let chapters = detail.orderedChapters
+        let chapters = model.orderedChapters(for: detail)
         guard !chapters.isEmpty else { return nil }
         if let record = store.historyRecord(for: detail.url),
            let chapter = chapters.first(where: { $0.url == record.chapterUrl }) {
@@ -597,7 +617,7 @@ struct NovelDetailView: View {
             novelUrl: detail.url,
             coverUrl: detail.coverUrl,
             chapter: chapter,
-            chapters: detail.orderedChapters,
+            chapters: model.orderedChapters(for: detail),
             initialProgress: progress,
             initialBlockIndex: blockIndex,
             isAdult: detail.isAdult
@@ -632,7 +652,7 @@ struct NovelDetailView: View {
             store.showToast("已暂停下载")
             return
         }
-        guard !detail.orderedChapters.isEmpty else {
+        guard !model.orderedChapters(for: detail).isEmpty else {
             store.showToast("暂无可下载章节")
             return
         }

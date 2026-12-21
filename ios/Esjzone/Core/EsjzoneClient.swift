@@ -65,6 +65,11 @@ private struct ForumThreadCachePayload: Codable {
     var comments: [Comment]
 }
 
+private struct ListCachePayload: Codable {
+    var cards: [NovelCard]
+    var totalPages: Int
+}
+
 private final class TempCookieJar {
     var cookies: [String: String] = [:]
 }
@@ -466,14 +471,11 @@ final class EsjzoneClient: @unchecked Sendable {
         let key = pageCacheKey(auth: auth, url: resolved)
         let path = URL(string: resolved)?.path ?? resolved
 
-        if !forceRefresh, let cached = PageCache.shared.read(key: key, maxAge: maxAge), validateBody(cached, kind: kind, url: resolved) == nil {
+        if !forceRefresh, let cached = PageCache.shared.read(key: key, maxAge: maxAge) {
             Diagnostics.log("Cache", "hit \(path)")
             return cached
         }
-        var stale: String? = nil
-        if let staleBody = PageCache.shared.readStale(key: key), validateBody(staleBody, kind: kind, url: resolved) == nil {
-            stale = staleBody
-        }
+        let stale = PageCache.shared.readStale(key: key)
         do {
             let body = try await fetchPageCoalesced(key: key, url: resolved, kind: kind, timeout: timeout)
             PageCache.shared.write(key: key, body: body)
@@ -574,19 +576,31 @@ final class EsjzoneClient: @unchecked Sendable {
         let base = EsjzoneURL.baseForSession(auth)
         let homeURL = base + "/"
         let weeklyURL = base + "/update/"
-        let weeklyTask = Task { [weak self] () -> [WeeklyUpdateDay] in
-            guard let self = self else { return [] }
-            do {
-                let html = try await self.getPage(auth: auth, url: weeklyURL, maxAge: PageCacheTTL.weeklyUpdate, forceRefresh: forceRefresh, kind: .weeklyUpdate)
-                return try HTMLParsers.parseWeeklyUpdates(html, baseURL: weeklyURL)
-            } catch {
-                return []
-            }
+        let cacheKey = "home-parsed|" + pageCacheKey(auth: auth, url: homeURL)
+        if !forceRefresh, let cached = PageCache.shared.readJSON(HomeData.self, key: cacheKey, maxAge: PageCacheTTL.home) {
+            Diagnostics.log("Cache", "hit home parsed")
+            return cached
         }
-        let html = try await getPage(auth: auth, url: homeURL, maxAge: PageCacheTTL.home, forceRefresh: forceRefresh, kind: .home)
-        var data = try HTMLParsers.parseHome(html, baseURL: homeURL)
-        data.weeklyUpdates = await weeklyTask.value
-        return data
+        let stale = PageCache.shared.readStaleJSON(HomeData.self, key: cacheKey)
+        do {
+            let weeklyTask = Task { [weak self] () -> [WeeklyUpdateDay] in
+                guard let self = self else { return [] }
+                do {
+                    let html = try await self.getPage(auth: auth, url: weeklyURL, maxAge: PageCacheTTL.weeklyUpdate, forceRefresh: forceRefresh, kind: .weeklyUpdate)
+                    return try HTMLParsers.parseWeeklyUpdates(html, baseURL: weeklyURL)
+                } catch {
+                    return []
+                }
+            }
+            let html = try await getPage(auth: auth, url: homeURL, maxAge: PageCacheTTL.home, forceRefresh: forceRefresh, kind: .home)
+            var data = try HTMLParsers.parseHome(html, baseURL: homeURL)
+            data.weeklyUpdates = await weeklyTask.value
+            PageCache.shared.writeJSON(data, key: cacheKey)
+            return data
+        } catch {
+            if let stale { return stale }
+            throw error
+        }
     }
 
     func enrichWeeklyPopular(auth: AuthContext, item: WeeklyPopular) async throws -> WeeklyPopular {
@@ -638,14 +652,36 @@ final class EsjzoneClient: @unchecked Sendable {
 
     func fetchList(auth: AuthContext, category: Int, sort: Int, page: Int, forceRefresh: Bool = false) async throws -> (cards: [NovelCard], totalPages: Int) {
         let url = EsjzoneURL.listURL(category: category, sort: sort, page: page > 1 ? page : nil, domain: auth.domain)
-        let html = try await getPage(auth: auth, url: url, maxAge: PageCacheTTL.list, forceRefresh: forceRefresh, kind: .list)
-        return try HTMLParsers.parseListPage(html, baseURL: url)
+        return try await fetchListPayload(auth: auth, url: url, maxAge: PageCacheTTL.list, forceRefresh: forceRefresh, kind: .list, cachePrefix: "list-parsed")
     }
 
     func search(auth: AuthContext, keyword: String, category: Int, sort: Int, page: Int, forceRefresh: Bool = false) async throws -> (cards: [NovelCard], totalPages: Int) {
         let url = EsjzoneURL.tagsURL(keyword: keyword, category: category, sort: sort, page: page > 1 ? page : nil, domain: auth.domain)
-        let html = try await getPage(auth: auth, url: url, maxAge: PageCacheTTL.search, forceRefresh: forceRefresh, kind: .search)
-        return try HTMLParsers.parseListPage(html, baseURL: url)
+        return try await fetchListPayload(auth: auth, url: url, maxAge: PageCacheTTL.search, forceRefresh: forceRefresh, kind: .search, cachePrefix: "search-parsed")
+    }
+
+    private func fetchListPayload(
+        auth: AuthContext,
+        url: String,
+        maxAge: TimeInterval,
+        forceRefresh: Bool,
+        kind: PageKind,
+        cachePrefix: String
+    ) async throws -> (cards: [NovelCard], totalPages: Int) {
+        let cacheKey = cachePrefix + "|" + pageCacheKey(auth: auth, url: url)
+        if !forceRefresh, let cached = PageCache.shared.readJSON(ListCachePayload.self, key: cacheKey, maxAge: maxAge) {
+            return (cached.cards, cached.totalPages)
+        }
+        let stale = PageCache.shared.readStaleJSON(ListCachePayload.self, key: cacheKey)
+        do {
+            let html = try await getPage(auth: auth, url: url, maxAge: maxAge, forceRefresh: forceRefresh, kind: kind)
+            let parsed = try HTMLParsers.parseListPage(html, baseURL: url)
+            PageCache.shared.writeJSON(ListCachePayload(cards: parsed.cards, totalPages: parsed.totalPages), key: cacheKey)
+            return parsed
+        } catch {
+            if let stale { return (stale.cards, stale.totalPages) }
+            throw error
+        }
     }
 
     // MARK: - Detail
@@ -654,14 +690,26 @@ final class EsjzoneClient: @unchecked Sendable {
         let base = EsjzoneURL.baseForSession(auth)
         let resolved = EsjzoneURL.resolve(url, base: base)
         guard !resolved.isEmpty else { throw EsjError.invalidURL }
+        let cacheKey = "detail-parsed|" + pageCacheKey(auth: auth, url: resolved)
+        if !forceRefresh, let cached = PageCache.shared.readJSON(NovelDetail.self, key: cacheKey, maxAge: PageCacheTTL.detail) {
+            Diagnostics.log("Detail", "cache hit id=\(cached.novelId)")
+            return cached
+        }
+        let stale = PageCache.shared.readStaleJSON(NovelDetail.self, key: cacheKey)
         let started = Date()
-        let html = try await getPage(auth: auth, url: resolved, maxAge: PageCacheTTL.detail, forceRefresh: forceRefresh, kind: .detail)
-        let parseStarted = Date()
-        let detail = try HTMLParsers.parseNovelDetail(html, url: resolved, fallbackName: name)
-        let parseMS = Int(Date().timeIntervalSince(parseStarted) * 1000)
-        let totalMS = Int(Date().timeIntervalSince(started) * 1000)
-        Diagnostics.log("Detail", "loaded id=\(detail.novelId) total=\(totalMS)ms parse=\(parseMS)ms html=\(html.count)B")
-        return detail
+        do {
+            let html = try await getPage(auth: auth, url: resolved, maxAge: PageCacheTTL.detail, forceRefresh: forceRefresh, kind: .detail)
+            let parseStarted = Date()
+            let detail = try HTMLParsers.parseNovelDetail(html, url: resolved, fallbackName: name)
+            PageCache.shared.writeJSON(detail, key: cacheKey)
+            let parseMS = Int(Date().timeIntervalSince(parseStarted) * 1000)
+            let totalMS = Int(Date().timeIntervalSince(started) * 1000)
+            Diagnostics.log("Detail", "loaded id=\(detail.novelId) total=\(totalMS)ms parse=\(parseMS)ms html=\(html.count)B")
+            return detail
+        } catch {
+            if let stale { return stale }
+            throw error
+        }
     }
 
     // MARK: - Chapter
@@ -684,31 +732,37 @@ final class EsjzoneClient: @unchecked Sendable {
         switch source {
         case .esj:
             let key = pageCacheKey(auth: auth, url: targetURL)
-            if !forceRefresh, let cached = PageCache.shared.read(key: key, maxAge: PageCacheTTL.chapter),
-               let parsed = try? HTMLParsers.parseChapter(cached, chapter: chapter, url: targetURL) {
+            let parsedKey = "chapter-parsed|" + key
+            if !forceRefresh, let cached = PageCache.shared.readJSON(ChapterContent.self, key: parsedKey, maxAge: PageCacheTTL.chapter) {
+                return cached
+            }
+            if !forceRefresh, let cachedHTML = PageCache.shared.read(key: key, maxAge: PageCacheTTL.chapter),
+               let parsed = try? HTMLParsers.parseChapter(cachedHTML, chapter: chapter, url: targetURL) {
+                PageCache.shared.writeJSON(parsed, key: parsedKey)
                 return parsed
             }
-            var stale: String? = nil
-            if let staleBody = PageCache.shared.readStale(key: key),
-               (try? HTMLParsers.parseChapter(staleBody, chapter: chapter, url: targetURL)) != nil {
-                stale = staleBody
+            let staleParsed = PageCache.shared.readStaleJSON(ChapterContent.self, key: parsedKey)
+            let staleHTML = PageCache.shared.readStale(key: key)
+            func staleContent() -> ChapterContent? {
+                if let staleParsed { return staleParsed }
+                if let staleHTML, let parsed = try? HTMLParsers.parseChapter(staleHTML, chapter: chapter, url: targetURL) {
+                    return parsed
+                }
+                return nil
             }
             do {
                 let html = try await fetchHTML(url: targetURL, kind: .chapter)
                 let parsed = try HTMLParsers.parseChapter(html, chapter: chapter, url: targetURL)
                 PageCache.shared.write(key: key, body: html)
+                PageCache.shared.writeJSON(parsed, key: parsedKey)
                 return parsed
             } catch let error as EsjError {
                 if case .passwordRequired = error { throw error }
                 if case .removed = error {
-                    if !forceRefresh, let stale = stale, let parsed = try? HTMLParsers.parseChapter(stale, chapter: chapter, url: targetURL) {
-                        return parsed
-                    }
+                    if !forceRefresh, let stale = staleContent() { return stale }
                     throw error
                 }
-                if let stale = stale, let parsed = try? HTMLParsers.parseChapter(stale, chapter: chapter, url: targetURL) {
-                    return parsed
-                }
+                if let stale = staleContent() { return stale }
                 throw error
             }
         case .wenku8:
@@ -716,6 +770,17 @@ final class EsjzoneClient: @unchecked Sendable {
             return try parseExternalChapterHTML(html, chapter: chapter, url: targetURL)
         case .external:
             throw EsjError.unsupportedExternal
+        }
+    }
+
+    func prefetchChapter(auth: AuthContext, chapter: Chapter, novelUrl: String?) {
+        let base = EsjzoneURL.baseForSession(auth)
+        let targetURL = EsjzoneURL.resolve(chapter.url, base: base)
+        guard !targetURL.isEmpty, chapterSource(for: targetURL) == .esj else { return }
+        let parsedKey = "chapter-parsed|" + pageCacheKey(auth: auth, url: targetURL)
+        if PageCache.shared.readJSON(ChapterContent.self, key: parsedKey, maxAge: PageCacheTTL.chapter) != nil { return }
+        Task.detached(priority: .utility) { [weak self] in
+            _ = try? await self?.getChapter(auth: auth, chapter: chapter, novelUrl: novelUrl, forceRefresh: false, allowDownloaded: true)
         }
     }
 
@@ -856,7 +921,11 @@ final class EsjzoneClient: @unchecked Sendable {
                 headers: ["Authorization": token, "X-Requested-With": "XMLHttpRequest", "Accept": "application/json, text/javascript, */*; q=0.01"]
             )
             let ok = jsonStatus(body) == 200
-            if ok { PageCache.shared.remove(key: pageCacheKey(auth: auth, url: fullURL)) }
+            if ok {
+                let cacheKey = pageCacheKey(auth: auth, url: fullURL)
+                PageCache.shared.remove(key: cacheKey)
+                PageCache.shared.remove(key: "detail-parsed|" + cacheKey)
+            }
             return ok
         } catch {
             return false
@@ -907,9 +976,21 @@ final class EsjzoneClient: @unchecked Sendable {
         let resolved = EsjzoneURL.resolve(pageURL, base: base)
         guard !resolved.isEmpty else { throw EsjError.invalidURL }
         let kind: PageKind = resolved.lowercased().contains("/forum/") ? .chapter : .detail
-        let html = try await getPage(auth: auth, url: resolved, maxAge: PageCacheTTL.detail, forceRefresh: forceRefresh, kind: kind)
-        guard let doc = HTMLParsers.parseDocument(html, baseURL: resolved) else { return [] }
-        return HTMLParsers.parseComments(doc, baseURL: resolved)
+        let cacheKey = "comments-parsed|" + pageCacheKey(auth: auth, url: resolved)
+        if !forceRefresh, let cached = PageCache.shared.readJSON([Comment].self, key: cacheKey, maxAge: PageCacheTTL.detail) {
+            return cached
+        }
+        let stale = PageCache.shared.readStaleJSON([Comment].self, key: cacheKey)
+        do {
+            let html = try await getPage(auth: auth, url: resolved, maxAge: PageCacheTTL.detail, forceRefresh: forceRefresh, kind: kind)
+            guard let doc = HTMLParsers.parseDocument(html, baseURL: resolved) else { return stale ?? [] }
+            let comments = HTMLParsers.parseComments(doc, baseURL: resolved)
+            PageCache.shared.writeJSON(comments, key: cacheKey)
+            return comments
+        } catch {
+            if let stale { return stale }
+            throw error
+        }
     }
 
     func fetchSystemMessages(auth: AuthContext, forceRefresh: Bool = false) async throws -> [SystemMessage] {
@@ -982,8 +1063,7 @@ final class EsjzoneClient: @unchecked Sendable {
 
     func fetchTagPage(auth: AuthContext, tag: String, page: Int, forceRefresh: Bool = false) async throws -> (ids: [String], totalPages: Int) {
         let url = EsjzoneURL.tagIndexURL(tag: tag, page: page, domain: auth.domain)
-        let html = try await getPage(auth: auth, url: url, maxAge: PageCacheTTL.search, forceRefresh: forceRefresh, kind: .search)
-        let result = try HTMLParsers.parseListPage(html, baseURL: url)
+        let result = try await fetchListPayload(auth: auth, url: url, maxAge: PageCacheTTL.search, forceRefresh: forceRefresh, kind: .search, cachePrefix: "tag-parsed")
         let ids = result.cards.compactMap { EsjzoneURL.novelId(from: $0.url) }
         return (ids, result.totalPages)
     }

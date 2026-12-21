@@ -6,6 +6,11 @@ import Observation
 struct TagFilterView: View {
     @Environment(AppStore.self) private var store
     @State private var newTag = ""
+    private static let syncDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter
+    }()
 
     var body: some View {
         Form {
@@ -80,9 +85,7 @@ struct TagFilterView: View {
         let count = index?.novelIds.count ?? 0
         let syncText: String = {
             guard let last = index?.lastSync else { return "尚未同步" }
-            let formatter = DateFormatter()
-            formatter.dateFormat = "MM-dd HH:mm"
-            return "更新于 \(formatter.string(from: last))"
+            return "更新于 \(Self.syncDateFormatter.string(from: last))"
         }()
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
@@ -337,7 +340,7 @@ struct ForumThreadView: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     } else {
-                        VStack(spacing: 0) {
+                        LazyVStack(spacing: 0) {
                             let preview = Array(model.comments.prefix(5))
                             ForEach(preview) { comment in
                                 CommentRow(comment: comment)

@@ -15,11 +15,15 @@ func formatCount(_ value: Int) -> String {
     return "\(value)"
 }
 
-func relativeDateText(_ date: Date) -> String {
+private let relativeDateFormatter: RelativeDateTimeFormatter = {
     let formatter = RelativeDateTimeFormatter()
     formatter.unitsStyle = .short
     formatter.locale = Locale(identifier: "zh_Hans_CN")
-    return formatter.localizedString(for: date, relativeTo: Date())
+    return formatter
+}()
+
+func relativeDateText(_ date: Date) -> String {
+    relativeDateFormatter.localizedString(for: date, relativeTo: Date())
 }
 
 func formattedDuration(_ seconds: TimeInterval) -> String {
@@ -37,7 +41,6 @@ final class ImagePipeline: @unchecked Sendable {
     static let shared = ImagePipeline()
 
     private let cache = NSCache<NSString, UIImage>()
-    private let urlCache = NSCache<NSString, UIImage>()
     private let avatarCache = NSCache<NSString, UIImage>()
     private let avatarDiskDirectory = LocalStore.rootDirectory.appendingPathComponent("avatars", isDirectory: true)
     private let lock = NSLock()
@@ -46,12 +49,10 @@ final class ImagePipeline: @unchecked Sendable {
     private let session: URLSession
 
     private init() {
-        cache.countLimit = 240
-        cache.totalCostLimit = 160 * 1024 * 1024
-        urlCache.countLimit = 240
-        urlCache.totalCostLimit = 160 * 1024 * 1024
+        cache.countLimit = 300
+        cache.totalCostLimit = 100 * 1024 * 1024
         avatarCache.countLimit = 120
-        avatarCache.totalCostLimit = 64 * 1024 * 1024
+        avatarCache.totalCostLimit = 32 * 1024 * 1024
         let config = URLSessionConfiguration.default
         config.urlCache = URLCache.shared
         config.requestCachePolicy = .returnCacheDataElseLoad
@@ -64,23 +65,29 @@ final class ImagePipeline: @unchecked Sendable {
         "\(url)#\(Int(max(1, maxPixel * scale)))"
     }
 
+    private static let canonicalCache: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 2000
+        return cache
+    }()
+
     static func canonicalURLString(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
+        let key = trimmed as NSString
+        if let cached = canonicalCache.object(forKey: key) { return cached as String }
+        let result: String
         if let url = URL(string: trimmed) {
-            return url.absoluteString
+            result = url.absoluteString
+        } else {
+            result = trimmed.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? trimmed
         }
-        return trimmed.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? trimmed
+        canonicalCache.setObject(result as NSString, forKey: key)
+        return result
     }
 
     func cachedImage(for key: String) -> UIImage? {
         cache.object(forKey: key as NSString)
-    }
-
-    func cachedImage(forURL urlString: String) -> UIImage? {
-        let canonical = Self.canonicalURLString(urlString)
-        guard !canonical.isEmpty else { return nil }
-        return urlCache.object(forKey: canonical as NSString)
     }
 
     static func avatarIdentity(_ raw: String) -> String {
@@ -141,7 +148,6 @@ final class ImagePipeline: @unchecked Sendable {
         let pixel = max(1, maxPixel * scale)
         let key = Self.cacheKey(url: url.absoluteString, maxPixel: maxPixel, scale: scale)
         if let cached = cachedImage(for: key) { return cached }
-        if let cached = cachedImage(forURL: url.absoluteString) { return cached }
 
         let task: Task<UIImage?, Never> = lock.withLock {
             if let existing = inFlight[key] { return existing }
@@ -168,7 +174,6 @@ final class ImagePipeline: @unchecked Sendable {
         lock.withLock { inFlight[key] = nil }
         if let image = image {
             cache.setObject(image, forKey: key as NSString, cost: image.decodedByteCost)
-            urlCache.setObject(image, forKey: url.absoluteString as NSString, cost: image.decodedByteCost)
         }
         return image
     }
@@ -202,12 +207,7 @@ struct CachedAvatarView: View {
     @State private var loadedURL = ""
 
     private var normalized: String {
-        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = trimmed.lowercased()
-        if lower.hasPrefix("https://") { return trimmed }
-        if lower.hasPrefix("http://") { return "https://" + trimmed.dropFirst(7) }
-        if trimmed.isEmpty { return "" }
-        return EsjzoneURL.resolve(trimmed)
+        EsjzoneURL.normalizedImageURL(urlString)
     }
 
     private var canonicalURL: String {
@@ -251,25 +251,36 @@ struct CachedAvatarView: View {
     private var displayImage: UIImage? {
         if store.lowDataMode { return nil }
         if let image { return image }
-        if let cached = ImagePipeline.shared.cachedAvatarFromDisk(for: canonicalURL) { return cached }
+        if let cached = ImagePipeline.shared.cachedAvatar(for: canonicalURL) { return cached }
         guard let key = cacheKey else { return nil }
-        if let cached = ImagePipeline.shared.cachedImage(for: key) { return cached }
-        return ImagePipeline.shared.cachedImage(forURL: canonicalURL)
+        return ImagePipeline.shared.cachedImage(for: key)
     }
 
     @MainActor
     private func load() async {
         let target = canonicalURL
         guard !target.isEmpty, let url = URL(string: target) else { return }
+        if loadedURL != target, ImagePipeline.avatarIdentity(loadedURL) != ImagePipeline.avatarIdentity(target) {
+            image = nil
+        }
         let key = ImagePipeline.cacheKey(url: target, maxPixel: size, scale: UIScreen.main.scale)
         if let cached = ImagePipeline.shared.cachedAvatar(for: target)
-            ?? ImagePipeline.shared.cachedAvatarFromDisk(for: target)
-            ?? ImagePipeline.shared.cachedImage(for: key)
-            ?? ImagePipeline.shared.cachedImage(forURL: target) {
+            ?? ImagePipeline.shared.cachedImage(for: key) {
             ImagePipeline.shared.storeAvatar(cached, for: target)
             image = cached
             loadedURL = target
             Diagnostics.log("Avatar", "cache hit \(url.path)")
+            return
+        }
+        let diskCached = await Task.detached(priority: .userInitiated) {
+            ImagePipeline.shared.cachedAvatarFromDisk(for: target)
+        }.value
+        if Task.isCancelled { return }
+        if let diskCached {
+            ImagePipeline.shared.storeAvatar(diskCached, for: target)
+            image = diskCached
+            loadedURL = target
+            Diagnostics.log("Avatar", "disk cache hit \(url.path)")
             return
         }
         if loadedURL != target {
@@ -347,15 +358,7 @@ struct CoverImage: View {
             image = nil
             return
         }
-        let lower = trimmed.lowercased()
-        let normalized: String
-        if lower.hasPrefix("https://") {
-            normalized = trimmed
-        } else if lower.hasPrefix("http://") {
-            normalized = "https://" + trimmed.dropFirst(7)
-        } else {
-            normalized = EsjzoneURL.resolve(trimmed)
-        }
+        let normalized = EsjzoneURL.normalizedImageURL(trimmed)
         let parsed = URL(string: normalized)
             ?? URL(string: normalized.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? normalized)
         guard let parsed = parsed else {
@@ -694,6 +697,56 @@ struct ToastOverlay: View {
 
 // MARK: - Comment row
 
+private final class AttributedTextCacheBox: NSObject {
+    let value: AttributedString
+    init(_ value: AttributedString) { self.value = value }
+}
+
+private enum CommentTextCache {
+    private static let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+    private static let cache: NSCache<NSString, AttributedTextCacheBox> = {
+        let cache = NSCache<NSString, AttributedTextCacheBox>()
+        cache.countLimit = 300
+        cache.totalCostLimit = 4 * 1024 * 1024
+        return cache
+    }()
+
+    static func attributed(for text: String, variant: ChineseVariant) -> AttributedString {
+        let key = "\(variant.rawValue)\u{1}\(text)" as NSString
+        if let cached = cache.object(forKey: key) { return cached.value }
+        let converted = ChineseConverter.convert(text, variant: variant)
+        let result: AttributedString
+        if let detector = detector {
+            let ns = converted as NSString
+            let matches = detector.matches(in: converted, range: NSRange(location: 0, length: ns.length))
+            if matches.isEmpty {
+                result = AttributedString(converted)
+            } else {
+                var output = AttributedString()
+                var cursor = 0
+                for match in matches {
+                    if match.range.location > cursor {
+                        let chunk = ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+                        output.append(AttributedString(chunk))
+                    }
+                    var linkPart = AttributedString(ns.substring(with: match.range))
+                    if let url = match.url { linkPart.link = url }
+                    output.append(linkPart)
+                    cursor = match.range.location + match.range.length
+                }
+                if cursor < ns.length {
+                    output.append(AttributedString(ns.substring(from: cursor)))
+                }
+                result = output
+            }
+        } else {
+            result = AttributedString(converted)
+        }
+        cache.setObject(AttributedTextCacheBox(result), forKey: key, cost: converted.utf8.count * 4)
+        return result
+    }
+}
+
 struct CommentRow: View {
     let comment: Comment
     @Environment(AppStore.self) private var store
@@ -751,28 +804,6 @@ struct CommentRow: View {
     }
 
     private var commentText: AttributedString {
-        let text = store.convert(comment.contentText)
-        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else {
-            return AttributedString(text)
-        }
-        let ns = text as NSString
-        let matches = detector.matches(in: text, range: NSRange(location: 0, length: ns.length))
-        if matches.isEmpty { return AttributedString(text) }
-        var result = AttributedString()
-        var cursor = 0
-        for match in matches {
-            if match.range.location > cursor {
-                let chunk = ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
-                result.append(AttributedString(chunk))
-            }
-            var linkPart = AttributedString(ns.substring(with: match.range))
-            if let url = match.url { linkPart.link = url }
-            result.append(linkPart)
-            cursor = match.range.location + match.range.length
-        }
-        if cursor < ns.length {
-            result.append(AttributedString(ns.substring(from: cursor)))
-        }
-        return result
+        CommentTextCache.attributed(for: comment.contentText, variant: store.chineseVariant)
     }
 }

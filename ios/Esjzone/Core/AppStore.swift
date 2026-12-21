@@ -44,6 +44,10 @@ final class AppStore {
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private var coverFillTask: Task<Void, Never>?
     @ObservationIgnored private var tagSyncPending = false
+    @ObservationIgnored private var readerSaveTask: Task<Void, Never>?
+    @ObservationIgnored private var novelFilterCacheValid = false
+    @ObservationIgnored private var hiddenNovelIdsCache = Set<String>()
+    @ObservationIgnored private var hiddenTagKeysCache = Set<String>()
 
     // MARK: - Init
 
@@ -220,6 +224,27 @@ final class AppStore {
         tag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
+    private func invalidateNovelFilterCache() {
+        novelFilterCacheValid = false
+    }
+
+    private func rebuildNovelFilterCacheIfNeeded() {
+        guard !novelFilterCacheValid else { return }
+        novelFilterCacheValid = true
+        hiddenTagKeysCache = Set(filteredTags.map { tagKey($0) })
+        guard tagFilterEnabled, !hiddenTagKeysCache.isEmpty else {
+            hiddenNovelIdsCache = []
+            return
+        }
+        var ids = Set<String>()
+        for key in hiddenTagKeysCache {
+            if let index = tagIndexes[key] {
+                ids.formUnion(index.novelIds)
+            }
+        }
+        hiddenNovelIdsCache = ids
+    }
+
     private func saveTagIndexes() {
         LocalStore.save(tagIndexes, to: "tag_indexes.json")
     }
@@ -230,6 +255,7 @@ final class AppStore {
 
     func setTagFilterEnabled(_ value: Bool) {
         tagFilterEnabled = value
+        invalidateNovelFilterCache()
         UserDefaults.standard.set(value, forKey: "esj.tagFilterEnabled")
         if value {
             Task { await syncTagIndexes(force: false) }
@@ -242,6 +268,7 @@ final class AppStore {
         let key = tagKey(trimmed)
         guard !filteredTags.contains(where: { tagKey($0) == key }) else { return }
         filteredTags.append(trimmed)
+        invalidateNovelFilterCache()
         saveFilteredTags()
         Task { await syncTagIndexes(force: false) }
     }
@@ -250,6 +277,7 @@ final class AppStore {
         let key = tagKey(tag)
         filteredTags.removeAll { tagKey($0) == key }
         tagIndexes.removeValue(forKey: key)
+        invalidateNovelFilterCache()
         saveFilteredTags()
         saveTagIndexes()
     }
@@ -260,18 +288,21 @@ final class AppStore {
 
     func isNovelHidden(url: String) -> Bool {
         guard tagFilterEnabled, !filteredTags.isEmpty else { return false }
+        rebuildNovelFilterCacheIfNeeded()
+        guard !hiddenNovelIdsCache.isEmpty else { return false }
         guard let id = EsjzoneURL.novelId(from: url), !id.isEmpty else { return false }
-        for tag in filteredTags {
-            if let index = tagIndexes[tagKey(tag)], index.novelIds.contains(id) { return true }
-        }
-        return false
+        return hiddenNovelIdsCache.contains(id)
     }
 
     func isNovelHidden(detail: NovelDetail) -> Bool {
         guard tagFilterEnabled, !filteredTags.isEmpty else { return false }
-        let lowered = Set(detail.tags.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
-        if filteredTags.contains(where: { lowered.contains(tagKey($0)) }) { return true }
-        return isNovelHidden(url: detail.url)
+        rebuildNovelFilterCacheIfNeeded()
+        if !hiddenTagKeysCache.isEmpty {
+            let lowered = Set(detail.tags.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+            if !lowered.isDisjoint(with: hiddenTagKeysCache) { return true }
+        }
+        guard !hiddenNovelIdsCache.isEmpty, let id = EsjzoneURL.novelId(from: detail.url), !id.isEmpty else { return false }
+        return hiddenNovelIdsCache.contains(id)
     }
 
     func visibleCards(_ cards: [NovelCard]) -> [NovelCard] {
@@ -315,7 +346,10 @@ final class AppStore {
                 changed = true
             }
         }
-        if changed { saveTagIndexes() }
+        if changed {
+            invalidateNovelFilterCache()
+            saveTagIndexes()
+        }
     }
 
     func syncTagIndexes(force: Bool = false) async {
@@ -337,7 +371,7 @@ final class AppStore {
         let auth = self.auth
         let tags = filteredTags
         let ttl: TimeInterval = 12 * 60 * 60
-        let maxPages = 60
+        let maxPages = 12
         for tag in tags {
             if Task.isCancelled { break }
             let key = tagKey(tag)
@@ -346,7 +380,8 @@ final class AppStore {
                 (existing?.lastSync.map { Date().timeIntervalSince($0) < ttl } ?? false) &&
                 !(existing?.novelIds.isEmpty ?? true)
             if isFresh { continue }
-            var ids = Set(existing?.novelIds ?? [])
+            let existingIDs = Set(existing?.novelIds ?? [])
+            var ids = existingIDs
             var totalPages = 1
             do {
                 let first = try await EsjzoneClient.shared.fetchTagPage(auth: auth, tag: tag, page: 1, forceRefresh: force)
@@ -358,14 +393,18 @@ final class AppStore {
             var completed = true
             if totalPages > 1 {
                 for page in 2...totalPages {
-                    try? await Task.sleep(nanoseconds: 150_000_000)
+                    try? await Task.sleep(nanoseconds: 80_000_000)
                     guard !Task.isCancelled else {
                         completed = false
                         break
                     }
                     do {
+                        let before = ids.count
                         let result = try await EsjzoneClient.shared.fetchTagPage(auth: auth, tag: tag, page: page)
                         ids.formUnion(result.ids)
+                        if !force, !existingIDs.isEmpty, ids.count == before {
+                            break
+                        }
                     } catch {
                         completed = false
                         break
@@ -373,6 +412,7 @@ final class AppStore {
                 }
             }
             tagIndexes[key] = TagIndex(tag: tag, novelIds: Array(ids), lastSync: completed ? Date() : existing?.lastSync)
+            invalidateNovelFilterCache()
             saveTagIndexes()
         }
     }
@@ -381,8 +421,19 @@ final class AppStore {
         var copy = reader
         mutate(&copy)
         reader = copy
-        if let data = try? JSONEncoder().encode(copy) {
-            UserDefaults.standard.set(data, forKey: "esj.reader")
+        scheduleReaderSave()
+    }
+
+    private func scheduleReaderSave() {
+        readerSaveTask?.cancel()
+        readerSaveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled, let self = self else { return }
+            let snapshot = self.reader
+            Task.detached(priority: .utility) {
+                guard let data = try? JSONEncoder().encode(snapshot) else { return }
+                UserDefaults.standard.set(data, forKey: "esj.reader")
+            }
         }
     }
 

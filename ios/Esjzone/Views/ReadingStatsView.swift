@@ -10,11 +10,15 @@ struct DailyReading: Identifiable {
 
 struct ReadingStatsView: View {
     @Environment(AppStore.self) private var store
+    private static let monthDayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "M/d"
+        return formatter
+    }()
 
     private var daily: [DailyReading] {
         let calendar = Calendar.current
-        let formatter = DateFormatter()
-        formatter.dateFormat = "M/d"
+        let formatter = Self.monthDayFormatter
         var result: [DailyReading] = []
         for offset in stride(from: 6, through: 0, by: -1) {
             let date = calendar.date(byAdding: .day, value: -offset, to: Date()) ?? Date()

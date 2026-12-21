@@ -180,6 +180,9 @@ final class ReaderModel {
             excerpt: result.excerpt,
             isAdult: isAdult
         )
+        if let next = nextChapter {
+            EsjzoneClient.shared.prefetchChapter(auth: store.auth, chapter: next, novelUrl: novelUrl)
+        }
     }
 
     private func ensureChapters(store: AppStore) {
@@ -296,7 +299,7 @@ final class ReaderModel {
     private func scheduleSave(store: AppStore) {
         guard saveTask == nil else { return }
         saveTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
             guard let self = self else { return }
             self.saveTask = nil
             if Task.isCancelled { return }
@@ -429,11 +432,53 @@ private final class ReaderLayoutBox {
     var frames: [Int: CGRect] = [:]
 }
 
-private struct ReaderBlockFramePreferenceKey: PreferenceKey {
-    static var defaultValue: [Int: CGRect] { [:] }
+private final class ReaderPageLineLayoutCache {
+    private struct Key: Equatable {
+        var chapterURL: String
+        var blockCount: Int
+        var font: ReaderFontChoice
+        var fontSize: Double
+        var lineSpacing: Double
+        var paragraphSpacing: Double
+        var horizontalPadding: Double
+        var firstLineIndent: Int
+        var variant: ChineseVariant
+    }
 
-    static func reduce(value: inout [Int: CGRect], nextValue: () -> [Int: CGRect]) {
-        value.merge(nextValue()) { _, new in new }
+    private var key: Key?
+    private var frames: [Int: CGRect] = [:]
+    private var cached: ReaderPageLineLayout?
+
+    func layout(
+        blocks: [ReaderBlock],
+        frames newFrames: [Int: CGRect],
+        preferences: ReaderPreferences,
+        variant: ChineseVariant,
+        chapterURL: String
+    ) -> ReaderPageLineLayout {
+        let newKey = Key(
+            chapterURL: chapterURL,
+            blockCount: blocks.count,
+            font: preferences.font,
+            fontSize: preferences.fontSize,
+            lineSpacing: preferences.lineSpacing,
+            paragraphSpacing: preferences.paragraphSpacing,
+            horizontalPadding: preferences.horizontalPadding,
+            firstLineIndent: preferences.firstLineIndent,
+            variant: variant
+        )
+        if let cached, key == newKey, frames == newFrames { return cached }
+        let computed = ReaderPageLineLayout(blocks: blocks, frames: newFrames, preferences: preferences, variant: variant)
+        key = newKey
+        frames = newFrames
+        cached = computed
+        return computed
+    }
+
+    func invalidate() {
+        key = nil
+        frames = [:]
+        cached = nil
     }
 }
 
@@ -770,6 +815,61 @@ private final class PageImageController: UIViewController {
     }
 }
 
+private struct ReaderBlockRow: View, Equatable {
+    let block: ReaderBlock
+    let preferences: ReaderPreferences
+    let theme: ReaderTheme
+    let colorScheme: ColorScheme
+    let accent: Color
+    let variant: ChineseVariant
+    let foreground: Color
+    let secondary: Color
+
+    static func == (lhs: ReaderBlockRow, rhs: ReaderBlockRow) -> Bool {
+        lhs.block == rhs.block &&
+            lhs.preferences == rhs.preferences &&
+            lhs.theme == rhs.theme &&
+            lhs.colorScheme == rhs.colorScheme &&
+            lhs.accent == rhs.accent &&
+            lhs.variant == rhs.variant &&
+            lhs.foreground == rhs.foreground &&
+            lhs.secondary == rhs.secondary
+    }
+
+    var body: some View {
+        switch block.kind {
+        case .paragraph:
+            let context = ReaderStyleContext(
+                preferences: preferences,
+                theme: theme,
+                colorScheme: colorScheme,
+                accent: accent,
+                variant: variant
+            )
+            ReaderTextRenderer.makeText(block: block, context: context)
+                .lineSpacing(preferences.lineSpacing)
+                .foregroundColor(foreground)
+                .multilineTextAlignment(ReaderTextRenderer.textAlignment(for: block.alignment))
+                .frame(maxWidth: .infinity, alignment: ReaderTextRenderer.frameAlignment(for: block.alignment))
+                .fixedSize(horizontal: false, vertical: true)
+        case .image:
+            if let urlString = block.image, !urlString.isEmpty, let url = URL(string: urlString) {
+                ReaderBlockImageView(url: url)
+            }
+        case .divider:
+            HStack {
+                Spacer()
+                Image(systemName: "ellipsis")
+                    .foregroundStyle(secondary)
+                Spacer()
+            }
+            .padding(.vertical, 4)
+        case .lineBreak:
+            Spacer().frame(height: 4)
+        }
+    }
+}
+
 struct ReaderView: View {
     let route: ReaderRoute
 
@@ -782,6 +882,7 @@ struct ReaderView: View {
     @State private var scrollPosition = ScrollPosition(edge: .top)
     @State private var metrics = ReaderScrollMetricsBox()
     @State private var layoutBox = ReaderLayoutBox()
+    @State private var lineLayoutCache = ReaderPageLineLayoutCache()
     @State private var speech = SpeechReader()
     @State private var autoSpeakNext = false
     @State private var pageTurnOffset: CGFloat = 0
@@ -996,16 +1097,23 @@ struct ReaderView: View {
                             }
 
                             ForEach(Array(content.blocks.enumerated()), id: \.offset) { index, block in
-                                blockView(block)
-                                    .id(index)
-                                    .background(
-                                        GeometryReader { proxy in
-                                            Color.clear.preference(
-                                                key: ReaderBlockFramePreferenceKey.self,
-                                                value: [index: proxy.frame(in: .named("readerContent"))]
-                                            )
-                                        }
-                                    )
+                                ReaderBlockRow(
+                                    block: block,
+                                    preferences: prefs,
+                                    theme: theme,
+                                    colorScheme: colorScheme,
+                                    accent: store.palette.accent,
+                                    variant: store.chineseVariant,
+                                    foreground: foreground,
+                                    secondary: secondary
+                                )
+                                .equatable()
+                                .id(index)
+                                .onGeometryChange(for: CGRect.self) { proxy in
+                                    proxy.frame(in: .named("readerContent"))
+                                } action: { frame in
+                                    layoutBox.frames[index] = frame
+                                }
                             }
 
                             chapterFooter
@@ -1017,9 +1125,6 @@ struct ReaderView: View {
                     .coordinateSpace(name: "readerContent")
                 }
                 .id(model.chapter.url)
-                .onPreferenceChange(ReaderBlockFramePreferenceKey.self) { frames in
-                    layoutBox.frames = frames
-                }
                 .scrollIndicators(.hidden)
                 .scrollEdgeEffectHidden(true)
                 .scrollPosition($scrollPosition)
@@ -1047,6 +1152,7 @@ struct ReaderView: View {
                     metrics.offset = 0
                     metrics.maxOffset = 0
                     layoutBox.frames = [:]
+                    lineLayoutCache.invalidate()
                     pageTurnOffset = 0
                     pageTurnOpacity = 1
                     finishPageCurl()
@@ -1056,6 +1162,7 @@ struct ReaderView: View {
                 }
                 .onChange(of: model.content?.url, initial: true) { _, newValue in
                     guard newValue != nil else { return }
+                    lineLayoutCache.invalidate()
                     let target = model.consumeScrollTarget()
                     scrollPosition.scrollTo(edge: .top)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
@@ -1150,11 +1257,12 @@ struct ReaderView: View {
         }
         let target: CGFloat
         if let blocks = model.content?.blocks, !layoutBox.frames.isEmpty {
-            let layout = ReaderPageLineLayout(
+            let layout = lineLayoutCache.layout(
                 blocks: blocks,
                 frames: layoutBox.frames,
                 preferences: prefs,
-                variant: store.chineseVariant
+                variant: store.chineseVariant,
+                chapterURL: model.chapter.url
             )
             if layout.lines.isEmpty {
                 let step = max(metrics.viewport, 120)
@@ -1280,40 +1388,6 @@ struct ReaderView: View {
         let image = UIImage(cgImage: cropped, scale: scale, orientation: .up)
         Diagnostics.log("PageCurl", "snapshot(\(afterUpdates)) frame=\(scrollView.frame) bounds=\(bounds) offset=\(scrollView.contentOffset) contentSize=\(scrollView.contentSize) adjustedInset=\(scrollView.adjustedContentInset) safeInset=\(scrollView.safeAreaInsets) visible=\(visible) full=\(fullImage.size)@\(scale) crop=\(cropRect) image=\(image.size)@\(image.scale) window=\(scrollView.window?.bounds ?? .zero)")
         return image
-    }
-
-    @ViewBuilder
-    private func blockView(_ block: ReaderBlock) -> some View {
-        switch block.kind {
-        case .paragraph:
-            let context = ReaderStyleContext(
-                preferences: prefs,
-                theme: theme,
-                colorScheme: colorScheme,
-                accent: store.palette.accent,
-                variant: store.chineseVariant
-            )
-            ReaderTextRenderer.makeText(block: block, context: context)
-                .lineSpacing(prefs.lineSpacing)
-                .foregroundColor(foreground)
-                .multilineTextAlignment(ReaderTextRenderer.textAlignment(for: block.alignment))
-                .frame(maxWidth: .infinity, alignment: ReaderTextRenderer.frameAlignment(for: block.alignment))
-                .fixedSize(horizontal: false, vertical: true)
-        case .image:
-            if let urlString = block.image, !urlString.isEmpty, let url = URL(string: urlString) {
-                ReaderBlockImageView(url: url)
-            }
-        case .divider:
-            HStack {
-                Spacer()
-                Image(systemName: "ellipsis")
-                    .foregroundStyle(secondary)
-                Spacer()
-            }
-            .padding(.vertical, 4)
-        case .lineBreak:
-            Spacer().frame(height: 4)
-        }
     }
 
     private var chapterFooter: some View {
