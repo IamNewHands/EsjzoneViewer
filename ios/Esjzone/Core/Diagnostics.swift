@@ -10,13 +10,13 @@ final class Diagnostics {
 
     private static let maxEntries = 600
     private static let maxFileBytes = 512 * 1024
-    private static let ioQueue = DispatchQueue(label: "com.iamnewhands.esjzone.diagnostics", qos: .utility)
-    private static let stateLock = NSLock()
-    private static var cachedEnabled = false
-    private static var pendingLines: [String] = []
-    private static var flushScheduled = false
-    private static let fileURL: URL = LocalStore.url(for: "diagnostics.log")
-    private static let lineFormatter: DateFormatter = {
+    nonisolated(unsafe) private static let ioQueue = DispatchQueue(label: "com.iamnewhands.esjzone.diagnostics", qos: .utility)
+    nonisolated(unsafe) private static let stateLock = NSLock()
+    nonisolated(unsafe) private static var cachedEnabled = false
+    nonisolated(unsafe) private static var pendingLines: [String] = []
+    nonisolated(unsafe) private static var flushScheduled = false
+    nonisolated(unsafe) private static let fileURL: URL = LocalStore.url(for: "diagnostics.log")
+    nonisolated(unsafe) private static let lineFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss.SSS"
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -41,13 +41,13 @@ final class Diagnostics {
         }
     }
 
-    private static func setCachedEnabled(_ value: Bool) {
+    nonisolated private static func setCachedEnabled(_ value: Bool) {
         stateLock.lock()
         cachedEnabled = value
         stateLock.unlock()
     }
 
-    private static func isEnabledCached() -> Bool {
+    nonisolated private static func isEnabledCached() -> Bool {
         stateLock.lock()
         let value = cachedEnabled
         stateLock.unlock()
