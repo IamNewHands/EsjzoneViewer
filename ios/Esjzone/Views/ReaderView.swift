@@ -641,6 +641,8 @@ struct ReaderView: View {
     @State private var model: ReaderModel
     @State private var password = ""
     @State private var scrollPosition = ScrollPosition(edge: .top)
+    @State private var restoredContentURL: String?
+    @State private var preservedOffset: CGFloat = 0
     @State private var metrics = ReaderScrollMetricsBox()
     @State private var speech = SpeechReader()
     @State private var autoSpeakNext = false
@@ -771,6 +773,9 @@ struct ReaderView: View {
                 autoSpeakNext = true
                 model.open(previous, store: store)
             }
+            if model.content != nil {
+                restorePreservedOffsetIfNeeded()
+            }
             syncRemoteMetadata()
             if model.content == nil && !model.passwordRequired {
                 await model.load(store: store)
@@ -779,6 +784,9 @@ struct ReaderView: View {
         }
         .onDisappear {
             speech.deactivateRemoteControls()
+            if model.content != nil {
+                preservedOffset = metrics.offset
+            }
             model.saveElapsed(store: store)
             model.saveProgress(store: store)
         }
@@ -894,6 +902,7 @@ struct ReaderView: View {
                     scrollPosition = ScrollPosition(edge: .top)
                     metrics.offset = 0
                     metrics.maxOffset = 0
+                    preservedOffset = 0
                     pageTurnOffset = 0
                     pageTurnOpacity = 1
                     finishPageCurl()
@@ -902,8 +911,11 @@ struct ReaderView: View {
                     }
                 }
                 .onChange(of: model.content?.url, initial: true) { _, newValue in
-                    guard newValue != nil else { return }
+                    guard let newValue else { return }
                     let target = model.consumeScrollTarget()
+                    // 从评论等子页面返回时保持当前阅读位置，不重复执行章节定位
+                    guard restoredContentURL != newValue || target != nil else { return }
+                    restoredContentURL = newValue
                     scrollPosition.scrollTo(edge: .top)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                         guard let target else {
@@ -984,8 +996,10 @@ struct ReaderView: View {
     private func scrollByPage(_ direction: Int) {
         guard metrics.viewport > 0 else { return }
         let tolerance: CGFloat = 3
+        let step = max(metrics.viewport * 0.88, 120)
         if direction > 0 {
-            if metrics.offset >= metrics.maxOffset - tolerance {
+            let nextOffset = metrics.offset + step
+            if nextOffset >= metrics.maxOffset - tolerance, model.nextChapter != nil {
                 model.openNext(store: store)
                 return
             }
@@ -995,9 +1009,24 @@ struct ReaderView: View {
                 return
             }
         }
-        let step = max(metrics.viewport * 0.88, 120)
         let target = min(max(metrics.offset + CGFloat(direction) * step, 0), metrics.maxOffset)
         performPageTurn(direction: direction, target: target)
+    }
+
+    private func restorePreservedOffsetIfNeeded() {
+        guard preservedOffset > 0 else { return }
+        let saved = preservedOffset
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            guard model.content != nil else { return }
+            let current: CGFloat
+            if let scrollView = scrollProbe.scrollView {
+                current = scrollView.contentOffset.y + scrollView.contentInset.top
+            } else {
+                current = metrics.offset
+            }
+            guard abs(current - saved) > 2 else { return }
+            scrollPosition.scrollTo(point: CGPoint(x: 0, y: saved))
+        }
     }
 
     private func performPageTurn(direction: Int, target: CGFloat) {

@@ -14,12 +14,27 @@ final class CommentsModel {
         guard !isLoading else { return }
         isLoading = true
         error = nil
+        let resolved = EsjzoneURL.resolve(pageURL, base: EsjzoneURL.baseForSession(store.auth))
+        var hadLocalSnapshot = false
+        if comments.isEmpty, !resolved.isEmpty {
+            if let cached = CommentCache.shared.load(pageURL: resolved) {
+                comments = cached
+                loaded = true
+                hadLocalSnapshot = true
+            } else if let downloaded = DownloadManager.shared.downloadedComments(chapterUrl: resolved) {
+                comments = CommentCache.shared.merge(pageURL: resolved, incoming: downloaded)
+                loaded = true
+                hadLocalSnapshot = true
+            }
+        }
         do {
             comments = try await EsjzoneClient.shared.fetchComments(auth: store.auth, pageURL: pageURL, forceRefresh: force)
             loaded = true
         } catch {
-            if comments.isEmpty {
+            if comments.isEmpty && !hadLocalSnapshot {
                 self.error = (error as? EsjError)?.localizedDescription ?? error.localizedDescription
+            } else {
+                loaded = true
             }
         }
         isLoading = false
@@ -44,7 +59,12 @@ final class CommentsModel {
             type: comment.deleteType ?? "reply"
         )
         if result.success {
-            await load(store: store, pageURL: pageURL, force: true)
+            comments.removeAll { $0.id == comment.id }
+            let resolved = EsjzoneURL.resolve(pageURL, base: EsjzoneURL.baseForSession(store.auth))
+            if !resolved.isEmpty {
+                CommentCache.shared.remove(pageURL: resolved, commentID: comment.id)
+            }
+            loaded = true
         }
         return result
     }
@@ -69,7 +89,7 @@ struct CommentsView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
                 composer
-                if model.isLoading && model.comments.isEmpty {
+                if model.isLoading && model.comments.isEmpty && !model.loaded {
                     LoadingStateView(text: "正在加载评论…")
                         .frame(minHeight: 240)
                 } else if let error = model.error, model.comments.isEmpty {

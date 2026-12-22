@@ -612,7 +612,8 @@ enum HTMLParsers {
             next: next,
             source: .esj,
             likes: likes,
-            isLiked: isLiked
+            isLiked: isLiked,
+            comments: parseComments(doc, baseURL: url)
         )
     }
 

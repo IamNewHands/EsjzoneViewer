@@ -902,8 +902,9 @@ final class EsjzoneClient: @unchecked Sendable {
         guard !resolved.isEmpty else { throw EsjError.invalidURL }
         let kind: PageKind = resolved.lowercased().contains("/forum/") ? .chapter : .detail
         let html = try await getPage(auth: auth, url: resolved, maxAge: PageCacheTTL.detail, forceRefresh: forceRefresh, kind: kind)
-        guard let doc = HTMLParsers.parseDocument(html, baseURL: resolved) else { return [] }
-        return HTMLParsers.parseComments(doc, baseURL: resolved)
+        guard let doc = HTMLParsers.parseDocument(html, baseURL: resolved) else { return CommentCache.shared.load(pageURL: resolved) ?? [] }
+        let fresh = HTMLParsers.parseComments(doc, baseURL: resolved)
+        return CommentCache.shared.merge(pageURL: resolved, incoming: fresh)
     }
 
     func fetchSystemMessages(auth: AuthContext, forceRefresh: Bool = false) async throws -> [SystemMessage] {

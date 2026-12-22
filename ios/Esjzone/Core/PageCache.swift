@@ -111,3 +111,93 @@ final class PageCache: @unchecked Sendable {
         return total
     }
 }
+
+final class CommentCache: @unchecked Sendable {
+    private struct Snapshot: Codable {
+        var comments: [Comment]
+        var updatedAt: Date
+    }
+
+    static let shared = CommentCache()
+
+    private let lock = NSLock()
+    private let directory: URL
+
+    private init() {
+        directory = LocalStore.rootDirectory.appendingPathComponent("comments", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    private func key(for pageURL: String) -> String {
+        EsjzoneURL.canonicalCacheURL(pageURL.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private func fileURL(for key: String) -> URL {
+        let digest = SHA256.hash(data: Data(key.utf8))
+        return directory.appendingPathComponent(digest.map { String(format: "%02x", $0) }.joined() + ".json")
+    }
+
+    func load(pageURL: String) -> [Comment]? {
+        lock.lock()
+        defer { lock.unlock() }
+        return loadUnlocked(pageURL: pageURL)
+    }
+
+    private func loadUnlocked(pageURL: String) -> [Comment]? {
+        let url = fileURL(for: key(for: pageURL))
+        guard let data = try? Data(contentsOf: url),
+              let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data) else { return nil }
+        return snapshot.comments
+    }
+
+    private func saveUnlocked(_ comments: [Comment], pageURL: String) {
+        guard let data = try? JSONEncoder().encode(Snapshot(comments: comments, updatedAt: Date())) else { return }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? data.write(to: fileURL(for: key(for: pageURL)), options: .atomic)
+    }
+
+    /// 只追加本地未缓存的评论，已有历史评论保持原样。
+    @discardableResult
+    func merge(pageURL: String, incoming: [Comment]) -> [Comment] {
+        lock.lock()
+        defer { lock.unlock() }
+        var merged = loadUnlocked(pageURL: pageURL) ?? []
+        var seen = Set(merged.map(\.id))
+        for comment in incoming where seen.insert(comment.id).inserted {
+            merged.append(comment)
+        }
+        saveUnlocked(merged, pageURL: pageURL)
+        return merged
+    }
+
+    @discardableResult
+    func remove(pageURL: String, commentID: String) -> [Comment] {
+        lock.lock()
+        defer { lock.unlock() }
+        let remaining = (loadUnlocked(pageURL: pageURL) ?? []).filter { $0.id != commentID }
+        saveUnlocked(remaining, pageURL: pageURL)
+        return remaining
+    }
+
+    func clear() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return }
+        for file in files {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    func sizeBytes() -> Int64 {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
+        var total: Int64 = 0
+        for file in files {
+            if let values = try? file.resourceValues(forKeys: [.fileSizeKey]), let size = values.fileSize {
+                total += Int64(size)
+            }
+        }
+        return total
+    }
+}

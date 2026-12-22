@@ -132,6 +132,26 @@ final class DownloadManager {
         return Set(meta.downloadedChapterUrls)
     }
 
+    nonisolated func downloadedComments(chapterUrl: String) -> [Comment]? {
+        let canonical = EsjzoneURL.canonicalCacheURL(chapterUrl)
+        let root = Self.rootDirectory
+        if let dirs = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
+            for dir in dirs {
+                let manifest = dir.appendingPathComponent("manifest.json")
+                guard let data = try? Data(contentsOf: manifest),
+                      let meta = try? JSONDecoder().decode(DownloadedNovelMeta.self, from: data),
+                      let match = meta.downloadedChapterUrls.first(where: { EsjzoneURL.canonicalCacheURL($0) == canonical }) else { continue }
+                let file = dir.appendingPathComponent("chapters").appendingPathComponent(Self.hash(match) + ".json")
+                if let data = try? Data(contentsOf: file),
+                   let content = try? JSONDecoder().decode(ChapterContent.self, from: data),
+                   let comments = content.comments {
+                    return comments
+                }
+            }
+        }
+        return nil
+    }
+
     func isDownloaded(novelUrl: String, chapterUrl: String) -> Bool {
         let file = Self.chapterFile(novelUrl: novelUrl, chapterUrl: chapterUrl)
         return FileManager.default.fileExists(atPath: file.path)
@@ -248,6 +268,9 @@ final class DownloadManager {
                     if Task.isCancelled { break }
                     if let content = content {
                         Self.writeChapter(content, novelUrl: key, chapterUrl: chapter.url)
+                        if let comments = content.comments {
+                            CommentCache.shared.merge(pageURL: chapter.url, incoming: comments)
+                        }
                         downloaded.insert(chapter.url)
                         failures.removeValue(forKey: chapter.url)
                     } else if !downloaded.contains(chapter.url) {

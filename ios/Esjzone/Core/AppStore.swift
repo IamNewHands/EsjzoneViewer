@@ -747,6 +747,7 @@ final class AppStore {
 
     func clearCache() {
         PageCache.shared.clear()
+        CommentCache.shared.clear()
         if let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
             try? FileManager.default.removeItem(at: support.appendingPathComponent("Esjzone/home_snapshot.json"))
         }
@@ -754,7 +755,7 @@ final class AppStore {
     }
 
     func cacheSizeBytes() -> Int64 {
-        PageCache.shared.sizeBytes() + Int64(URLCache.shared.currentDiskUsage) + Int64(URLCache.shared.currentMemoryUsage)
+        PageCache.shared.sizeBytes() + CommentCache.shared.sizeBytes() + Int64(URLCache.shared.currentDiskUsage) + Int64(URLCache.shared.currentMemoryUsage)
     }
 
     func formattedBytes(_ bytes: Int64) -> String {

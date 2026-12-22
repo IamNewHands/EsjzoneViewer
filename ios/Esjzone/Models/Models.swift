@@ -171,6 +171,7 @@ struct ChapterContent: Codable, Hashable {
     var source: ChapterSource = .esj
     var likes: Int? = nil
     var isLiked: Bool? = nil
+    var comments: [Comment]? = nil
 
     var excerpt: String {
         for block in blocks where block.kind == .paragraph {
