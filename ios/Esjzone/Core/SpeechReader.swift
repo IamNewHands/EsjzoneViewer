@@ -272,17 +272,13 @@ final class SpeechReader {
     }
 
     private static func chunks(from text: String, maxLength: Int = 400) -> [String] {
+        guard maxLength > 0, !text.isEmpty else { return [] }
         var result: [String] = []
-        var current = ""
-        for character in text {
-            current.append(character)
-            if current.count >= maxLength {
-                result.append(current)
-                current = ""
-            }
-        }
-        if !current.isEmpty {
-            result.append(current)
+        var start = text.startIndex
+        while start < text.endIndex {
+            let end = text.index(start, offsetBy: maxLength, limitedBy: text.endIndex) ?? text.endIndex
+            result.append(String(text[start..<end]))
+            start = end
         }
         return result
     }

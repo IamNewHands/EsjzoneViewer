@@ -32,10 +32,33 @@ enum EsjzoneURL {
         return components.url?.absoluteString
     }
 
+    private static let resolveCache: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 2000
+        cache.totalCostLimit = 2 * 1024 * 1024
+        return cache
+    }()
+
+    private static let normalizedBaseCache: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 32
+        return cache
+    }()
+
+    private static func normalizedBase(_ rawBase: String) -> String {
+        let key = rawBase as NSString
+        if let cached = normalizedBaseCache.object(forKey: key) { return cached as String }
+        let value = normalizeHTTP(rawBase) ?? "https://\(defaultDomain)"
+        normalizedBaseCache.setObject(value as NSString, forKey: key)
+        return value
+    }
+
     static func resolve(_ raw: String, base baseURL: String? = nil) -> String {
         let url = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if url.isEmpty { return "" }
-        let baseString = normalizeHTTP(baseURL ?? "https://\(defaultDomain)") ?? "https://\(defaultDomain)"
+        let baseString = normalizedBase(baseURL ?? "https://\(defaultDomain)")
+        let cacheKey = "\(baseString)|\(url)" as NSString
+        if let cached = resolveCache.object(forKey: cacheKey) { return cached as String }
         guard let base = URL(string: baseString) else { return "" }
         let baseWithSlash: URL = {
             if baseString.hasSuffix("/") { return base }
@@ -57,7 +80,18 @@ enum EsjzoneURL {
             components.host = baseComps.host
             components.port = baseComps.port
         }
-        return normalizeHTTP(components.string ?? "") ?? ""
+        let result = normalizeHTTP(components.string ?? "") ?? ""
+        resolveCache.setObject(result as NSString, forKey: cacheKey, cost: (result.utf8.count + url.utf8.count) * 2)
+        return result
+    }
+
+    static func normalizedImageURL(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("https://") { return trimmed }
+        if lower.hasPrefix("http://") { return "https://" + trimmed.dropFirst(7) }
+        return resolve(trimmed)
     }
 
     static func baseForSession(_ auth: AuthContext) -> String {
@@ -74,20 +108,48 @@ enum EsjzoneURL {
         return copy.string ?? rawURL
     }
 
+    /// Stable identity shared by bookshelf and local history records: the detail
+    /// id when available, otherwise the canonical URL without host aliases.
+    static func novelIdentity(_ rawURL: String) -> String {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if let id = novelId(from: trimmed), !id.isEmpty { return "id:\(id)" }
+        let canonical = canonicalCacheURL(resolve(trimmed))
+        return canonical.isEmpty ? trimmed : canonical
+    }
+
+    private static let novelIdRegex = try! NSRegularExpression(pattern: "/detail/(\\d{1,20})\\.html")
+    private static let forumBoardDetailRegex = try! NSRegularExpression(pattern: "^/forum/[0-9]+/([0-9]+)$")
+    private static let forumIdsRegex = try! NSRegularExpression(pattern: "/forum/(\\d+)/(\\d+)\\.html")
+    private static let uidRegex = try! NSRegularExpression(pattern: "uid=(\\d+)")
+    private static let novelIdCache: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 3000
+        return cache
+    }()
+
     static func novelId(from rawURL: String) -> String? {
+        let key = rawURL as NSString
+        if let cached = novelIdCache.object(forKey: key) {
+            return cached.length > 0 ? cached as String : nil
+        }
         let path = URLComponents(string: rawURL)?.path ?? rawURL
-        guard let regex = try? NSRegularExpression(pattern: "/detail/(\\d{1,20})\\.html") else { return nil }
         let ns = path as NSString
-        guard let match = regex.firstMatch(in: path, range: NSRange(location: 0, length: ns.length)),
-              match.numberOfRanges > 1 else { return nil }
-        return ns.substring(with: match.range(at: 1))
+        let id: String
+        if let match = novelIdRegex.firstMatch(in: path, range: NSRange(location: 0, length: ns.length)),
+           match.numberOfRanges > 1 {
+            id = ns.substring(with: match.range(at: 1))
+        } else {
+            id = ""
+        }
+        novelIdCache.setObject(id as NSString, forKey: key, cost: rawURL.utf8.count * 2)
+        return id.isEmpty ? nil : id
     }
 
     static func novelDetailURL(fromForumBoard rawURL: String) -> String? {
         let path = URLComponents(string: rawURL)?.path ?? rawURL
-        guard let regex = try? NSRegularExpression(pattern: "^/forum/[0-9]+/([0-9]+)$") else { return nil }
         let ns = path as NSString
-        guard let match = regex.firstMatch(in: path, range: NSRange(location: 0, length: ns.length)),
+        guard let match = forumBoardDetailRegex.firstMatch(in: path, range: NSRange(location: 0, length: ns.length)),
               match.numberOfRanges > 1 else { return nil }
         let id = ns.substring(with: match.range(at: 1))
         return id.isEmpty ? nil : "/detail/\(id).html"
@@ -122,20 +184,17 @@ enum EsjzoneURL {
     /// Returns `(board, thread)` from `/forum/{board}/{thread}.html`
     static func forumIds(from rawURL: String) -> (board: String, thread: String)? {
         let path = URLComponents(string: rawURL)?.path ?? rawURL
-        guard let regex = try? NSRegularExpression(pattern: "/forum/(\\d+)/(\\d+)\\.html") else { return nil }
         let ns = path as NSString
-        guard let match = regex.firstMatch(in: path, range: NSRange(location: 0, length: ns.length)),
+        guard let match = forumIdsRegex.firstMatch(in: path, range: NSRange(location: 0, length: ns.length)),
               match.numberOfRanges > 2 else { return nil }
         return (ns.substring(with: match.range(at: 1)), ns.substring(with: match.range(at: 2)))
     }
 
     static func uid(fromProfileURL rawURL: String?) -> String? {
         guard let raw = rawURL, !raw.isEmpty else { return nil }
-        if let regex = try? NSRegularExpression(pattern: "uid=(\\d+)") {
-            let ns = raw as NSString
-            if let match = regex.firstMatch(in: raw, range: NSRange(location: 0, length: ns.length)), match.numberOfRanges > 1 {
-                return ns.substring(with: match.range(at: 1))
-            }
+        let ns = raw as NSString
+        if let match = uidRegex.firstMatch(in: raw, range: NSRange(location: 0, length: ns.length)), match.numberOfRanges > 1 {
+            return ns.substring(with: match.range(at: 1))
         }
         return nil
     }

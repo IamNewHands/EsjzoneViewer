@@ -30,12 +30,18 @@ final class DownloadManager {
     var novels: [DownloadedNovelMeta] = []
     var incomplete: [DownloadedNovelMeta] = []
     var active: [String: DownloadProgressState] = [:]
+    var storageCounts: [String: Int] = [:]
+    var storageSizes: [String: Int64] = [:]
+    var storageTotalBytes: Int64 = 0
 
     @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var contexts: [String: (detail: NovelDetail, auth: AuthContext)] = [:]
     @ObservationIgnored private var pausedKeys = Set<String>()
     @ObservationIgnored private var resumeRequests = Set<String>()
     @ObservationIgnored private var hasLoaded = false
+    @ObservationIgnored private var statsTask: Task<Void, Never>?
+    @ObservationIgnored private var statsGeneration = 0
+    @ObservationIgnored private var statsLoaded = false
 
     private init() {}
 
@@ -89,6 +95,48 @@ final class DownloadManager {
         let sorted = loaded.sorted { $0.updatedAt > $1.updatedAt }
         novels = sorted.filter { Self.isComplete($0) }
         incomplete = sorted.filter { !Self.isComplete($0) }
+        refreshStorageStats()
+    }
+
+    private func refreshStorageStats() {
+        statsTask?.cancel()
+        statsGeneration += 1
+        let generation = statsGeneration
+        statsTask = Task.detached(priority: .utility) { [weak self] in
+            let root = Self.rootDirectory
+            var counts: [String: Int] = [:]
+            var sizes: [String: Int64] = [:]
+            var total: Int64 = 0
+            if let dirs = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
+                for dir in dirs {
+                    let manifest = dir.appendingPathComponent("manifest.json")
+                    var novelUrl: String? = nil
+                    if let data = try? Data(contentsOf: manifest),
+                       let meta = try? JSONDecoder().decode(DownloadedNovelMeta.self, from: data) {
+                        novelUrl = meta.novelUrl
+                    }
+                    let chaptersDir = dir.appendingPathComponent("chapters", isDirectory: true)
+                    var chapterCount = 0
+                    if let files = try? FileManager.default.contentsOfDirectory(at: chaptersDir, includingPropertiesForKeys: nil) {
+                        chapterCount = files.filter { $0.pathExtension == "json" }.count
+                    }
+                    let size = Self.directorySize(dir)
+                    total += size
+                    if let novelUrl {
+                        counts[novelUrl] = chapterCount
+                        sizes[novelUrl] = size
+                    }
+                }
+            }
+            await MainActor.run {
+                guard let self, self.statsGeneration == generation else { return }
+                self.storageCounts = counts
+                self.storageSizes = sizes
+                self.storageTotalBytes = total
+                self.statsLoaded = true
+                self.statsTask = nil
+            }
+        }
     }
 
     private nonisolated static func isComplete(_ meta: DownloadedNovelMeta) -> Bool {
@@ -161,17 +209,27 @@ final class DownloadManager {
         if let meta = novels.first(where: { $0.novelUrl == novelUrl }) {
             return meta.downloadedChapterUrls.count
         }
-        let dir = Self.chaptersDirectory(novelUrl)
-        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return 0 }
-        return files.filter { $0.pathExtension == "json" }.count
+        if let meta = incomplete.first(where: { $0.novelUrl == novelUrl }) {
+            return meta.downloadedChapterUrls.count
+        }
+        if !statsLoaded, statsTask == nil {
+            refreshStorageStats()
+        }
+        return storageCounts[novelUrl] ?? 0
     }
 
     func totalSizeBytes() -> Int64 {
-        Self.directorySize(Self.rootDirectory)
+        if !statsLoaded, statsTask == nil {
+            refreshStorageStats()
+        }
+        return storageTotalBytes
     }
 
     func sizeBytes(novelUrl: String) -> Int64 {
-        Self.directorySize(Self.novelDirectory(novelUrl))
+        if !statsLoaded, statsTask == nil {
+            refreshStorageStats()
+        }
+        return storageSizes[novelUrl] ?? 0
     }
 
     nonisolated private static func directorySize(_ directory: URL) -> Int64 {
@@ -233,6 +291,7 @@ final class DownloadManager {
             var failed = 0
             var failures: [String: String] = [:]
             var index = 0
+            var batchCounter = 0
             let batchSize = 3
             while index < chapters.count {
                 if Task.isCancelled { break }
@@ -267,10 +326,12 @@ final class DownloadManager {
                 for (chapter, content, failure) in results {
                     if Task.isCancelled { break }
                     if let content = content {
-                        Self.writeChapter(content, novelUrl: key, chapterUrl: chapter.url)
-                        if let comments = content.comments {
-                            CommentCache.shared.merge(pageURL: chapter.url, incoming: comments)
-                        }
+                        await Task.detached(priority: .utility) {
+                            Self.writeChapter(content, novelUrl: key, chapterUrl: chapter.url)
+                            if let comments = content.comments {
+                                CommentCache.shared.merge(pageURL: chapter.url, incoming: comments)
+                            }
+                        }.value
                         downloaded.insert(chapter.url)
                         failures.removeValue(forKey: chapter.url)
                     } else if !downloaded.contains(chapter.url) {
@@ -302,7 +363,12 @@ final class DownloadManager {
                     isComplete: false,
                     failedChapters: failures.isEmpty ? nil : failures
                 )
-                Self.writeManifest(meta)
+                batchCounter += 1
+                if batchCounter % 5 == 0 || end == chapters.count {
+                    await Task.detached(priority: .utility) {
+                        Self.writeManifest(meta)
+                    }.value
+                }
                 index = end
             }
 
@@ -320,7 +386,9 @@ final class DownloadManager {
                     isComplete: complete,
                     failedChapters: failures.isEmpty ? nil : failures
                 )
-                Self.writeManifest(meta)
+                await Task.detached(priority: .utility) {
+                    Self.writeManifest(meta)
+                }.value
             }
             Diagnostics.log("Download", "finished novel=\(detail.name) downloaded=\(downloaded.count)/\(chapters.count) failed=\(failed) complete=\(complete)")
 

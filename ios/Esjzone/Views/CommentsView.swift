@@ -65,6 +65,7 @@ final class CommentsModel {
                 CommentCache.shared.remove(pageURL: resolved, commentID: comment.id)
             }
             loaded = true
+            await load(store: store, pageURL: pageURL, force: true)
         }
         return result
     }
@@ -86,6 +87,7 @@ struct CommentsView: View {
     @State private var deletingComment: Comment?
 
     var body: some View {
+        let orderedComments = store.commentsDescending ? Array(model.comments.reversed()) : model.comments
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
                 composer
@@ -101,10 +103,27 @@ struct CommentsView: View {
                     EmptyStateView(icon: "bubble.left.and.bubble.right", title: "暂无评论", message: "还没有人发表评论")
                         .frame(minHeight: 200)
                 } else {
-                    VStack(spacing: 0) {
-                        ForEach(model.comments) { comment in
+                    if !model.comments.isEmpty {
+                        HStack {
+                            Text(store.convert("共 \(model.comments.count) 条评论"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button {
+                                withAnimation(.snappy) {
+                                    store.setCommentsDescending(!store.commentsDescending)
+                                }
+                            } label: {
+                                Label(store.commentsDescending ? "倒序" : "正序", systemImage: "arrow.up.arrow.down")
+                                    .font(.subheadline.weight(.medium))
+                            }
+                        }
+                        .padding(.horizontal, 4)
+                    }
+                    LazyVStack(spacing: 0) {
+                        ForEach(orderedComments) { comment in
                             commentBlock(comment)
-                            if comment.id != model.comments.last?.id {
+                            if comment.id != orderedComments.last?.id {
                                 Divider()
                             }
                         }

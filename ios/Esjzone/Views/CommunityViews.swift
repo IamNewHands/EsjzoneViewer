@@ -6,6 +6,11 @@ import Observation
 struct TagFilterView: View {
     @Environment(AppStore.self) private var store
     @State private var newTag = ""
+    private static let syncDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter
+    }()
 
     var body: some View {
         Form {
@@ -80,9 +85,7 @@ struct TagFilterView: View {
         let count = index?.novelIds.count ?? 0
         let syncText: String = {
             guard let last = index?.lastSync else { return "尚未同步" }
-            let formatter = DateFormatter()
-            formatter.dateFormat = "MM-dd HH:mm"
-            return "更新于 \(formatter.string(from: last))"
+            return "更新于 \(Self.syncDateFormatter.string(from: last))"
         }()
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
@@ -249,6 +252,7 @@ struct ForumThreadView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var colorScheme
     @State private var model = ForumThreadModel()
+    @State private var bodyExpanded = false
 
     private var bodyPreferences: ReaderPreferences {
         var prefs = store.reader
@@ -279,15 +283,51 @@ struct ForumThreadView: View {
                         Text("暂无正文")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
+                    } else if bodyExpanded {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ReaderBlocksView(
+                                blocks: model.blocks,
+                                preferences: bodyPreferences,
+                                theme: .system,
+                                colorScheme: colorScheme,
+                                accent: store.palette.accent,
+                                variant: store.chineseVariant
+                            )
+                            Button {
+                                withAnimation(.snappy) { bodyExpanded = false }
+                            } label: {
+                                Label("收起正文", systemImage: "chevron.up")
+                                    .font(.subheadline.weight(.medium))
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 40)
+                            }
+                            .buttonStyle(.glass)
+                        }
                     } else {
-                        ReaderBlocksView(
-                            blocks: model.blocks,
-                            preferences: bodyPreferences,
-                            theme: .system,
-                            colorScheme: colorScheme,
-                            accent: store.palette.accent,
-                            variant: store.chineseVariant
-                        )
+                        Button {
+                            withAnimation(.snappy) { bodyExpanded = true }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "text.alignleft")
+                                    .foregroundStyle(store.palette.accent)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(store.convert("正文已折叠"))
+                                        .font(.subheadline.weight(.medium))
+                                        .foregroundStyle(.primary)
+                                    Text(store.convert("点击展开查看贴文正文"))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.down")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
                     }
                     Divider()
                     HStack {
@@ -300,7 +340,7 @@ struct ForumThreadView: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     } else {
-                        VStack(spacing: 0) {
+                        LazyVStack(spacing: 0) {
                             let preview = Array(model.comments.prefix(5))
                             ForEach(preview) { comment in
                                 CommentRow(comment: comment)

@@ -14,6 +14,11 @@ final class NovelDetailModel {
     var descending = false
     var expandedSections = Set<String>()
     var comments: [Comment] = []
+    @ObservationIgnored private var detailVersion = 0
+    @ObservationIgnored private var cachedOrderedChapters: [Chapter] = []
+    @ObservationIgnored private var cachedOrderedVersion = -1
+    @ObservationIgnored private var cachedTocRows: [DetailTocRow] = []
+    @ObservationIgnored private var cachedTocKey = ""
 
     func load(store: AppStore, url: String, name: String, force: Bool = false) async {
         if isLoading { return }
@@ -21,6 +26,7 @@ final class NovelDetailModel {
         error = nil
         do {
             let loaded = try await EsjzoneClient.shared.fetchNovelDetail(auth: store.auth, url: url, name: name, forceRefresh: force)
+            detailVersion += 1
             detail = loaded
             isFavorite = store.isInBookshelf(loaded.url) || loaded.isFavorite
             comments = loaded.comments
@@ -45,13 +51,14 @@ final class NovelDetailModel {
     func toggleFavorite(store: AppStore) async {
         guard let detail = detail, !favoriteBusy else { return }
         favoriteBusy = true
+        let latestChapter = orderedChapters(for: detail).last
         let newValue = await store.toggleShelf(
             title: detail.name,
             url: detail.url,
             coverUrl: detail.coverUrl,
             author: detail.author.isEmpty ? nil : detail.author,
-            latestTitle: detail.orderedChapters.last?.name,
-            latestUrl: detail.orderedChapters.last?.url,
+            latestTitle: latestChapter?.name,
+            latestUrl: latestChapter?.url,
             isAdult: detail.isAdult
         )
         isFavorite = newValue
@@ -73,6 +80,35 @@ final class NovelDetailModel {
             copy.chapters = Array(section.chapters.reversed())
             return copy
         }
+    }
+
+    func orderedChapters(for detail: NovelDetail) -> [Chapter] {
+        if cachedOrderedVersion == detailVersion { return cachedOrderedChapters }
+        let chapters = detail.sections.flatMap { $0.chapters }
+        cachedOrderedChapters = chapters
+        cachedOrderedVersion = detailVersion
+        return chapters
+    }
+
+    func tocRows(for detail: NovelDetail) -> [DetailTocRow] {
+        let expandedKey = expandedSections.sorted().joined(separator: ",")
+        let key = "\(detailVersion)|\(descending)|\(expandedKey)"
+        if key == cachedTocKey { return cachedTocRows }
+        var rows: [DetailTocRow] = []
+        for section in orderedSections(from: detail) {
+            if let title = section.title {
+                let expanded = expandedSections.contains(section.id)
+                rows.append(.section(id: section.id, title: title, count: section.chapters.count, expanded: expanded))
+                if expanded {
+                    rows.append(contentsOf: section.chapters.map { DetailTocRow.chapter($0) })
+                }
+            } else {
+                rows.append(contentsOf: section.chapters.map { DetailTocRow.chapter($0) })
+            }
+        }
+        cachedTocKey = key
+        cachedTocRows = rows
+        return rows
     }
 }
 
@@ -125,29 +161,37 @@ struct NovelDetailView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    if let detail = model.detail {
-                        Button {
-                            Task { await model.toggleFavorite(store: store) }
-                        } label: {
-                            Label(model.isFavorite ? "取消收藏" : "收藏", systemImage: model.isFavorite ? "heart.slash" : "heart")
+                    let targetURL = model.detail?.url ?? url
+                    Button {
+                        Task { await model.toggleFavorite(store: store) }
+                    } label: {
+                        Label(model.isFavorite ? "取消收藏" : "收藏", systemImage: model.isFavorite ? "heart.slash" : "heart")
+                    }
+                    .disabled(model.detail == nil)
+                    Button {
+                        UIPasteboard.general.string = targetURL
+                        store.showToast("已复制链接")
+                    } label: {
+                        Label("复制链接", systemImage: "doc.on.doc")
+                    }
+                    .disabled(targetURL.isEmpty)
+                    if let link = URL(string: targetURL), !targetURL.isEmpty {
+                        ShareLink(item: link) {
+                            Label("分享", systemImage: "square.and.arrow.up")
                         }
-                        Button {
-                            UIPasteboard.general.string = detail.url
-                            store.showToast("已复制链接")
-                        } label: {
-                            Label("复制链接", systemImage: "doc.on.doc")
-                        }
-                        if let link = URL(string: detail.url) {
-                            ShareLink(item: link) {
-                                Label("分享", systemImage: "square.and.arrow.up")
-                            }
-                        }
-                        NavigationLink(value: AppRoute.web(url: detail.url)) {
+                        NavigationLink(value: AppRoute.web(url: targetURL)) {
                             Label("在浏览器中打开", systemImage: "safari")
                         }
                     }
+                    Button {
+                        Task { await model.load(store: store, url: url, name: name, force: true) }
+                    } label: {
+                        Label("刷新", systemImage: "arrow.clockwise")
+                    }
                 } label: {
                     Image(systemName: "ellipsis.circle")
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("更多操作")
             }
@@ -371,22 +415,6 @@ struct NovelDetailView: View {
         return !sections.isEmpty && sections.allSatisfy { model.expandedSections.contains($0.id) }
     }
 
-    private func tocRows(_ detail: NovelDetail) -> [DetailTocRow] {
-        var rows: [DetailTocRow] = []
-        for section in model.orderedSections(from: detail) {
-            if let title = section.title {
-                let expanded = model.expandedSections.contains(section.id)
-                rows.append(.section(id: section.id, title: title, count: section.chapters.count, expanded: expanded))
-                if expanded {
-                    rows.append(contentsOf: section.chapters.map { DetailTocRow.chapter($0) })
-                }
-            } else {
-                rows.append(contentsOf: section.chapters.map { DetailTocRow.chapter($0) })
-            }
-        }
-        return rows
-    }
-
     @ViewBuilder
     private func tocSection(_ detail: NovelDetail) -> some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -420,7 +448,7 @@ struct NovelDetailView: View {
                     .padding(.vertical, 8)
             } else {
                 let currentURL = store.historyRecord(for: detail.url)?.chapterUrl
-                ForEach(tocRows(detail)) { row in
+                ForEach(model.tocRows(for: detail)) { row in
                     switch row {
                     case .section(let id, let title, let count, let expanded):
                         Button {
@@ -511,7 +539,18 @@ struct NovelDetailView: View {
     private func commentsSection(_ detail: NovelDetail) -> some View {
         let total = max(model.comments.count, detail.commentCount ?? 0)
         VStack(alignment: .leading, spacing: 10) {
-            SectionHeader("评论 · \(total)")
+            SectionHeader("评论 · \(total)") {
+                if !model.comments.isEmpty {
+                    Button {
+                        withAnimation(.snappy) {
+                            store.setCommentsDescending(!store.commentsDescending)
+                        }
+                    } label: {
+                        Label(store.commentsDescending ? "倒序" : "正序", systemImage: "arrow.up.arrow.down")
+                            .font(.subheadline.weight(.medium))
+                    }
+                }
+            }
             if model.comments.isEmpty {
                 Text("暂无评论，点击下方按钮发表第一条评论")
                     .font(.subheadline)
@@ -521,7 +560,8 @@ struct NovelDetailView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             } else {
-                let preview = Array(model.comments.prefix(3))
+                let ordered = store.commentsDescending ? Array(model.comments.reversed()) : model.comments
+                let preview = Array(ordered.prefix(3))
                 VStack(spacing: 0) {
                     ForEach(preview) { comment in
                         CommentRow(comment: comment)
@@ -553,7 +593,7 @@ struct NovelDetailView: View {
     // MARK: - Reader route helpers
 
     private func selectedChapter(_ detail: NovelDetail) -> Chapter? {
-        let chapters = detail.orderedChapters
+        let chapters = model.orderedChapters(for: detail)
         guard !chapters.isEmpty else { return nil }
         if let record = store.historyRecord(for: detail.url),
            let chapter = chapters.first(where: { $0.url == record.chapterUrl }) {
@@ -577,7 +617,7 @@ struct NovelDetailView: View {
             novelUrl: detail.url,
             coverUrl: detail.coverUrl,
             chapter: chapter,
-            chapters: detail.orderedChapters,
+            chapters: model.orderedChapters(for: detail),
             initialProgress: progress,
             initialBlockIndex: blockIndex,
             isAdult: detail.isAdult
@@ -612,7 +652,7 @@ struct NovelDetailView: View {
             store.showToast("已暂停下载")
             return
         }
-        guard !detail.orderedChapters.isEmpty else {
+        guard !model.orderedChapters(for: detail).isEmpty else {
             store.showToast("暂无可下载章节")
             return
         }

@@ -5,7 +5,7 @@ struct EsjzoneApp: App {
     @State private var store = AppStore()
 
     init() {
-        URLCache.shared = URLCache(memoryCapacity: 120 * 1024 * 1024, diskCapacity: 600 * 1024 * 1024, diskPath: nil)
+        URLCache.shared = URLCache(memoryCapacity: 40 * 1024 * 1024, diskCapacity: 150 * 1024 * 1024, diskPath: nil)
     }
 
     var body: some Scene {

@@ -69,6 +69,7 @@ final class SessionStore: @unchecked Sendable {
                 merged[key] = value
             }
         }
+        guard merged != session.cookies else { return }
         session.cookies = merged
         session.updatedAt = Date()
         sessions[domain] = session
@@ -130,11 +131,17 @@ final class SessionStore: @unchecked Sendable {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
-        SecItemDelete(query as CFDictionary)
-        var attributes = query
-        attributes[kSecValueData as String] = data
-        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        let status = SecItemAdd(attributes as CFDictionary, nil)
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
+        ]
+        let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if updateStatus == errSecSuccess { return true }
+        if updateStatus != errSecItemNotFound { SecItemDelete(query as CFDictionary) }
+        var addAttributes = query
+        addAttributes[kSecValueData as String] = data
+        addAttributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        let status = SecItemAdd(addAttributes as CFDictionary, nil)
         return status == errSecSuccess
     }
 }

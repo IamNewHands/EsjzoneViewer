@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 enum ThemeMode: String, Codable, CaseIterable, Identifiable {
     case system
@@ -205,6 +206,33 @@ enum ReaderFontChoice: String, Codable, CaseIterable, Identifiable {
         case .rounded:
             return .system(size: size, weight: weight, design: .rounded)
         }
+    }
+
+    func uiFont(size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
+        switch self {
+        case .system:
+            return .systemFont(ofSize: size, weight: weight)
+        case .serif:
+            return customUIFont(family: "Songti SC", size: size, weight: weight)
+        case .sans:
+            return customUIFont(family: "PingFang SC", size: size, weight: weight)
+        case .kai:
+            return customUIFont(family: "Kaiti SC", size: size, weight: weight)
+        case .mono:
+            return .monospacedSystemFont(ofSize: size, weight: weight)
+        case .rounded:
+            let base = UIFont.systemFont(ofSize: size, weight: weight)
+            guard let descriptor = base.fontDescriptor.withDesign(.rounded) else { return base }
+            return UIFont(descriptor: descriptor, size: size)
+        }
+    }
+
+    private func customUIFont(family: String, size: CGFloat, weight: UIFont.Weight) -> UIFont {
+        var descriptor = UIFontDescriptor(fontAttributes: [.family: family])
+        if weight.rawValue >= UIFont.Weight.bold.rawValue {
+            descriptor = descriptor.withSymbolicTraits(.traitBold) ?? descriptor
+        }
+        return UIFont(descriptor: descriptor, size: size)
     }
 }
 

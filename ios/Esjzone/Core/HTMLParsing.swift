@@ -126,12 +126,30 @@ enum HTMLParsers {
         return ""
     }
 
+    private static let regexCache: NSCache<NSString, NSRegularExpression> = {
+        let cache = NSCache<NSString, NSRegularExpression>()
+        cache.countLimit = 128
+        return cache
+    }()
+
+    static func regex(for pattern: String, caseInsensitive: Bool = true) -> NSRegularExpression? {
+        let key = (caseInsensitive ? "i\u{1}" : "c\u{1}") + pattern as NSString
+        if let cached = regexCache.object(forKey: key) { return cached }
+        let options: NSRegularExpression.Options = caseInsensitive ? [.caseInsensitive] : []
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return nil }
+        regexCache.setObject(regex, forKey: key)
+        return regex
+    }
+
     static func firstMatch(in text: String, pattern: String, group: Int = 1) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        guard let regex = regex(for: pattern) else { return nil }
         let ns = text as NSString
         guard let match = regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)), match.numberOfRanges > group else { return nil }
         return ns.substring(with: match.range(at: group))
     }
+
+    private static let isoDateRegex = try! NSRegularExpression(pattern: "\\d{4}-\\d{2}-\\d{2}")
+    private static let commentTimestampRegex = try! NSRegularExpression(pattern: "\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}(?:\\s+\\d{1,2}:\\d{2}(?::\\d{2})?)?")
 
     static func parseNovelCard(_ card: Element, r18: Bool, layout: NovelCardLayout, baseURL: String) -> NovelCard? {
         let titleLink = card.q1("h5.card-title a, h5 a[href*='/detail/'], a.card-title[href*='/detail/']")
@@ -312,13 +330,13 @@ enum HTMLParsers {
 
     static func parseWeeklyUpdates(_ html: String, baseURL: String) throws -> [WeeklyUpdateDay] {
         guard let doc = parseDocument(html, baseURL: baseURL) else { throw EsjError.parse("更新页解析失败") }
-        let dateRegex = try? NSRegularExpression(pattern: "\\d{4}-\\d{2}-\\d{2}")
+        let dateRegex = isoDateRegex
         var tabs: [(date: String, id: String)] = []
         var seenDates = Set<String>()
         for tab in doc.q("a[href^='#tab']") {
             let text = tab.txt()
             let ns = text as NSString
-            guard let match = dateRegex?.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else { continue }
+            guard let match = dateRegex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else { continue }
             let date = ns.substring(with: match.range)
             let target = tab.attrT("href").replacingOccurrences(of: "#", with: "")
             if target.isEmpty || seenDates.contains(date) { continue }
@@ -733,7 +751,7 @@ enum HTMLParsers {
 
     private static func resolveCommentTimestamp(_ element: Element) -> String? {
         let candidates = element.q("time[datetime], [datetime], [data-time], .comment-date, .comment-meta:not(.comment-floor)")
-        let timestampRegex = try? NSRegularExpression(pattern: "\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}(?:\\s+\\d{1,2}:\\d{2}(?::\\d{2})?)?")
+        let timestampRegex = commentTimestampRegex
         var firstNonBlank: String? = nil
         for candidate in candidates {
             let values = [candidate.attrT("datetime"), candidate.attrT("data-time")].filter { !$0.isEmpty }
@@ -742,7 +760,7 @@ enum HTMLParsers {
             for raw in all where !raw.isEmpty {
                 if firstNonBlank == nil { firstNonBlank = raw }
                 let ns = raw as NSString
-                if let match = timestampRegex?.firstMatch(in: raw, range: NSRange(location: 0, length: ns.length)) {
+                if let match = timestampRegex.firstMatch(in: raw, range: NSRange(location: 0, length: ns.length)) {
                     return ns.substring(with: match.range)
                 }
             }
@@ -1212,20 +1230,42 @@ enum HTMLParsers {
             let title = nonEmptyString(link?.txt()) ?? nonEmptyString(body.txt()) ?? ""
             guard !title.isEmpty else { continue }
             let url = EsjzoneURL.resolve(href, base: baseURL)
-            let date = dateHTML
-                .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-                .replacingOccurrences(of: "&nbsp;", with: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let dateParts = forumCellParts(dateHTML)
+            let date = [dateParts.main, dateParts.desc]
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
                 .replacingOccurrences(of: "-", with: "/")
-            let replyText = lastReply
-                .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-                .replacingOccurrences(of: "&nbsp;", with: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let viewParts = forumCellParts(views)
+            let viewsText = viewParts.desc.isEmpty ? viewParts.main : viewParts.desc
+            let replyText = forumCellParts(lastReply).main
             let id = nonEmptyString(href) ?? title
             if !seen.insert(id).inserted { continue }
-            posts.append(ForumPost(id: id, title: title, url: url, date: date, views: views, lastReply: replyText))
+            posts.append(ForumPost(id: id, title: title, url: url, date: date, views: viewsText, lastReply: replyText))
         }
         return posts
+    }
+
+    private static func forumCellParts(_ html: String) -> (main: String, desc: String) {
+        let trimmed = html.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (main: "", desc: "") }
+        guard let fragment = try? SwiftSoup.parseBodyFragment(trimmed), let body = fragment.body() else {
+            let stripped = trimmed
+                .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+                .replacingOccurrences(of: "&nbsp;", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return (stripped, "")
+        }
+        let desc = (body.q1(".forum-desc")?.txt() ?? "")
+            .replacingOccurrences(of: "\u{00a0}", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var main = body.txt()
+        if !desc.isEmpty, let range = main.range(of: desc) {
+            main.removeSubrange(range)
+        }
+        main = main
+            .replacingOccurrences(of: "\u{00a0}", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (main, desc)
     }
 
     static func parseChatMessages(_ html: String, baseURL: String) -> [ChatMessageItem] {

@@ -32,23 +32,43 @@ enum ChineseConverter {
         return map
     }()
 
+    private static let cache: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 400
+        cache.totalCostLimit = 8 * 1024 * 1024
+        return cache
+    }()
+
+    private static func containsCJK(_ text: String) -> Bool {
+        for scalar in text.unicodeScalars where scalar.value >= 0x3400 && scalar.value <= 0x9FFF {
+            return true
+        }
+        return false
+    }
+
     static func toSimplified(_ text: String) -> String {
-        guard !text.isEmpty else { return text }
+        guard !text.isEmpty, containsCJK(text) else { return text }
+        let key = "s\u{1}" + text as NSString
+        if let cached = cache.object(forKey: key) { return cached as String }
         var result = String()
         result.reserveCapacity(text.count)
         for ch in text {
             if let mapped = t2sMap[ch] { result.append(mapped) } else { result.append(ch) }
         }
+        cache.setObject(result as NSString, forKey: key, cost: result.utf8.count * 2)
         return result
     }
 
     static func toTraditional(_ text: String) -> String {
-        guard !text.isEmpty else { return text }
+        guard !text.isEmpty, containsCJK(text) else { return text }
+        let key = "t\u{1}" + text as NSString
+        if let cached = cache.object(forKey: key) { return cached as String }
         var result = String()
         result.reserveCapacity(text.count)
         for ch in text {
             if let mapped = s2tMap[ch] { result.append(mapped) } else { result.append(ch) }
         }
+        cache.setObject(result as NSString, forKey: key, cost: result.utf8.count * 2)
         return result
     }
 

@@ -1,6 +1,8 @@
 import Foundation
 
 enum LocalStore {
+    private static let ioQueue = DispatchQueue(label: "com.iamnewhands.esjzone.localstore", qos: .utility)
+
     static var rootDirectory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
@@ -20,11 +22,17 @@ enum LocalStore {
     }
 
     static func save<T: Encodable>(_ value: T, to name: String) {
-        guard let data = try? JSONEncoder().encode(value) else { return }
-        try? data.write(to: url(for: name), options: .atomic)
+        let file = url(for: name)
+        ioQueue.async {
+            guard let data = try? JSONEncoder().encode(value) else { return }
+            try? data.write(to: file, options: .atomic)
+        }
     }
 
     static func delete(_ name: String) {
-        try? FileManager.default.removeItem(at: url(for: name))
+        let file = url(for: name)
+        ioQueue.async {
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 }
