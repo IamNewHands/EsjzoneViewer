@@ -77,7 +77,28 @@ enum MappingFontExtractor {
             let ancestorSummary = ancestorFamilies.joined(separator: ",")
             let styleCount = doc.q("style").count
             let linkCount = doc.q("link").count
-            Diagnostics.log("MappingFont", "extract: no inline font-family in content ancestorFonts=[\(ancestorSummary)] docStyles=\(styleCount) docLinks=\(linkCount) docDecls=\(fontDeclarations.count) decls=[\(declarationSummary)]")
+            let rawHTML = doc.outerHtml().lowercased()
+            let markerSummary = [
+                "fontFace=\(rawHTML.contains("@font-face"))",
+                "fontFamilyHits=\(rawHTML.components(separatedBy: "font-family").count - 1)",
+                "woff=\(rawHTML.contains("woff"))",
+                "dataFont=\(rawHTML.contains("data:font") || rawHTML.contains("data:application/font"))",
+                "styleFont=\(rawHTML.contains("style=") && rawHTML.contains("font"))"
+            ].joined(separator: " ")
+            let stylesheetHrefs = doc.q("link[rel=stylesheet]").compactMap { link -> String? in
+                let href = mappingFontShort(link.attrT("href"), limit: 48)
+                return href.isEmpty ? nil : href
+            }.prefix(4).joined(separator: ",")
+            let scriptFontHits = doc.q("script").filter { script in
+                let text = script.htmlT().lowercased()
+                return text.contains("@font-face") || text.contains("font-family") || text.contains("woff")
+            }.count
+            let textSample = mappingFontShort(content.text(), limit: 40)
+            let scalarHex = content.text().unicodeScalars.prefix(12)
+                .map { String(format: "%04x", $0.value) }
+                .joined(separator: ",")
+            let contentAttrs = "class=\(mappingFontShort(content.attrT("class"), limit: 48)) id=\(mappingFontShort(content.id(), limit: 24)) style=\(mappingFontShort(content.attrT("style"), limit: 48))"
+            Diagnostics.log("MappingFont", "extract: no inline font-family in content \(contentAttrs) ancestorFonts=[\(ancestorSummary)] docStyles=\(styleCount) docLinks=\(linkCount) stylesheets=[\(stylesheetHrefs)] scriptFontHits=\(scriptFontHits) docDecls=\(fontDeclarations.count) decls=[\(declarationSummary)] \(markerSummary) sample=[\(textSample)] hex=[\(scalarHex)]")
             return nil
         }
         Diagnostics.log("MappingFont", "extract: used=[\(usedSummary)] docDecls=\(fontDeclarations.count)")
