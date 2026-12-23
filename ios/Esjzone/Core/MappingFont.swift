@@ -77,7 +77,7 @@ enum MappingFontExtractor {
             let ancestorSummary = ancestorFamilies.joined(separator: ",")
             let styleCount = doc.q("style").count
             let linkCount = doc.q("link").count
-            let rawHTML = doc.outerHtml().lowercased()
+            let rawHTML = ((try? doc.outerHtml()) ?? "").lowercased()
             let markerSummary = [
                 "fontFace=\(rawHTML.contains("@font-face"))",
                 "fontFamilyHits=\(rawHTML.components(separatedBy: "font-family").count - 1)",
@@ -93,8 +93,9 @@ enum MappingFontExtractor {
                 let text = script.htmlT().lowercased()
                 return text.contains("@font-face") || text.contains("font-family") || text.contains("woff")
             }.count
-            let textSample = mappingFontShort(content.text(), limit: 40)
-            let scalarHex = content.text().unicodeScalars.prefix(12)
+            let contentText = (try? content.text()) ?? ""
+            let textSample = mappingFontShort(contentText, limit: 40)
+            let scalarHex = contentText.unicodeScalars.prefix(12)
                 .map { String(format: "%04x", $0.value) }
                 .joined(separator: ",")
             let contentAttrs = "class=\(mappingFontShort(content.attrT("class"), limit: 48)) id=\(mappingFontShort(content.id(), limit: 24)) style=\(mappingFontShort(content.attrT("style"), limit: 48))"
