@@ -17,7 +17,7 @@
 4. 默认仅执行文末静态检查，并如实报告已执行、未执行及未完成的检查。
 
 - `NETWORK/`：[API_ENDPOINTS.md](NETWORK/API_ENDPOINTS.md)（接口）、[AUTH.md](NETWORK/AUTH.md)（认证）、[DATA_MODELS.md](NETWORK/DATA_MODELS.md)（模型）、[FEATURE_MATRIX.md](NETWORK/FEATURE_MATRIX.md)（功能对照）、[HTML_PARSERS.md](NETWORK/HTML_PARSERS.md)（解析）、[SITE_MAP.md](NETWORK/SITE_MAP.md)（站点结构）、[APP_UPDATES.md](NETWORK/APP_UPDATES.md)（更新与 APK 下载）。
-- `docs/`：[maintenance-notes.md](docs/maintenance-notes.md)（启动/存储/缓存与安全边界）、[text-selection.md](docs/text-selection.md)（正文选择复制）、[reader-gestures.md](docs/reader-gestures.md)（阅读器手势）、[wide-layout.md](docs/wide-layout.md)（宽屏布局）、[cache-analysis.md](docs/cache-analysis.md)（缓存上限与 Debug 日志）。
+- `docs/`：[maintenance-notes.md](docs/maintenance-notes.md)（启动/存储/缓存与安全边界）、[text-selection.md](docs/text-selection.md)（正文选择复制）、[reader-gestures.md](docs/reader-gestures.md)（阅读器手势）、[wide-layout.md](docs/wide-layout.md)（宽屏布局）、[cache-analysis.md](docs/cache-analysis.md)（缓存上限与 Debug 日志）、[cloudflare-tunnel.md](docs/cloudflare-tunnel.md)（Cloudflare 隧道传输方案）。
 
 ## 长时间任务等待策略
 
