@@ -13,6 +13,19 @@ struct MappingFontSpec {
     let data: Data
 }
 
+private func mappingFontShort(_ value: String, limit: Int = 64) -> String {
+    let cleaned = value
+        .replacingOccurrences(of: "\n", with: " ")
+        .replacingOccurrences(of: "\r", with: " ")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard cleaned.count > limit else { return cleaned }
+    return String(cleaned.prefix(limit)) + "..."
+}
+
+private func mappingFontMagicHex(_ data: Data) -> String {
+    data.prefix(4).map { String(format: "%02x", $0) }.joined()
+}
+
 // MARK: - Extraction
 
 enum MappingFontExtractor {
@@ -23,38 +36,64 @@ enum MappingFontExtractor {
 
     static func extract(content: Element, doc: Document, extraHTML: String? = nil) -> MappingFontSpec? {
         var usedFamilies = Set<String>()
+        var usedFamilyList: [String] = []
         func walk(_ element: Element) {
             if let family = ContentParser.firstFontFamily(inStyle: element.attrT("style")) {
-                usedFamilies.insert(family.lowercased())
+                let normalized = family.lowercased()
+                if usedFamilies.insert(normalized).inserted {
+                    usedFamilyList.append(family)
+                }
             }
             for child in element.childrenArray() {
                 walk(child)
             }
         }
         walk(content)
-        guard !usedFamilies.isEmpty else { return nil }
 
         var documents = [doc]
         if let extraHTML, let extraDoc = HTMLParsers.parseDocument(extraHTML, baseURL: "https://" + EsjzoneURL.defaultDomain) {
             documents.append(extraDoc)
         }
         var fontDeclarations: [FontDeclaration] = []
-        for document in documents {
-            fontDeclarations += declarations(in: document)
+        for (index, document) in documents.enumerated() {
+            let found = declarations(in: document)
+            if !found.isEmpty {
+                let names = found.prefix(6).map { mappingFontShort($0.family, limit: 40) }.joined(separator: ",")
+                Diagnostics.log("MappingFont", "extract doc#\(index) decls=\(found.count) families=[\(names)]")
+            }
+            fontDeclarations += found
         }
+        let usedSummary = usedFamilyList.map { mappingFontShort($0, limit: 32) }.joined(separator: ",")
+        guard !usedFamilies.isEmpty else {
+            let declarationSummary = fontDeclarations.prefix(6).map {
+                "\(mappingFontShort($0.family, limit: 32))=\(mappingFontShort($0.url, limit: 32))"
+            }.joined(separator: ",")
+            Diagnostics.log("MappingFont", "extract: no inline font-family in content docDecls=\(fontDeclarations.count) decls=[\(declarationSummary)]")
+            return nil
+        }
+        Diagnostics.log("MappingFont", "extract: used=[\(usedSummary)] docDecls=\(fontDeclarations.count)")
         for declaration in fontDeclarations {
             let normalized = declaration.family
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
                 .lowercased()
             guard usedFamilies.contains(normalized) else { continue }
-            guard let parsed = decodeDataURL(declaration.url) else { continue }
+            let familySummary = mappingFontShort(normalized, limit: 40)
+            guard let parsed = decodeDataURL(declaration.url) else {
+                Diagnostics.log("MappingFont", "extract: family=\(familySummary) dataURL invalid prefix=\(mappingFontShort(declaration.url, limit: 40))")
+                continue
+            }
             let media = parsed.mediaType.lowercased()
             let isFont = media.contains("woff2") || media.contains("woff") || media.contains("ttf")
                 || media.contains("truetype") || media.contains("opentype") || media.contains("otf")
-            guard isFont, !parsed.data.isEmpty else { continue }
+            guard isFont, !parsed.data.isEmpty else {
+                Diagnostics.log("MappingFont", "extract: family=\(familySummary) media=\(media) bytes=\(parsed.data.count) magic=\(mappingFontMagicHex(parsed.data)) rejected")
+                continue
+            }
+            Diagnostics.log("MappingFont", "extract: matched family=\(familySummary) media=\(media) bytes=\(parsed.data.count) magic=\(mappingFontMagicHex(parsed.data))")
             return MappingFontSpec(family: declaration.family, mediaType: media, data: parsed.data)
         }
+        Diagnostics.log("MappingFont", "extract: no matching font payload used=[\(usedSummary)] decls=\(fontDeclarations.count)")
         return nil
     }
 
@@ -158,7 +197,9 @@ final class MappingFontStore: @unchecked Sendable {
         if let cached = cachedFont(token: token) { return cached }
         if isKnownMissing(token: token) { return nil }
         let url = directory.appendingPathComponent(token + ".ttf")
-        guard let data = try? Data(contentsOf: url), let font = Self.makeCGFont(data) else {
+        let exists = FileManager.default.fileExists(atPath: url.path)
+        guard exists, let data = try? Data(contentsOf: url), let font = Self.makeCGFont(data) else {
+            Diagnostics.log("MappingFont", "font load FAILED token=\(mappingFontShort(token, limit: 24)) exists=\(exists)")
             markMissing(token: token)
             return nil
         }
@@ -189,6 +230,7 @@ final class MappingFontStore: @unchecked Sendable {
     func prepare(token: String, spec: MappingFontSpec) async -> Bool {
         if font(token: token) != nil { return true }
         let media = spec.mediaType.lowercased()
+        let sourceMagic = mappingFontMagicHex(spec.data)
         let converted: Data?
         if media.contains("woff2") {
             converted = await Woff2Converter.shared.convert(spec.data)
@@ -197,10 +239,24 @@ final class MappingFontStore: @unchecked Sendable {
         } else {
             converted = Self.normalizeSFNT(spec.data)
         }
-        guard let ttf = converted, let font = Self.makeCGFont(ttf) else { return false }
+        guard let ttf = converted, !ttf.isEmpty else {
+            Diagnostics.log("MappingFont", "prepare FAILED token=\(mappingFontShort(token, limit: 16)) media=\(media) srcBytes=\(spec.data.count) magic=\(sourceMagic) converted=nil")
+            return false
+        }
+        guard let font = Self.makeCGFont(ttf) else {
+            Diagnostics.log("MappingFont", "prepare FAILED token=\(mappingFontShort(token, limit: 16)) media=\(media) ttfBytes=\(ttf.count) sfntMagic=\(mappingFontMagicHex(ttf)) CGFont=nil")
+            return false
+        }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? ttf.write(to: directory.appendingPathComponent(token + ".ttf"), options: .atomic)
+        var diskError: String?
+        do {
+            try ttf.write(to: directory.appendingPathComponent(token + ".ttf"), options: .atomic)
+        } catch {
+            diskError = error.localizedDescription
+        }
         store(font, token: token)
+        let diskState = diskError.map { "failed: \(mappingFontShort($0, limit: 80))" } ?? "ok"
+        Diagnostics.log("MappingFont", "prepare OK token=\(mappingFontShort(token, limit: 16)) media=\(media) srcBytes=\(spec.data.count) ttfBytes=\(ttf.count) sfntMagic=\(mappingFontMagicHex(ttf)) disk=\(diskState)")
         return true
     }
 
@@ -255,37 +311,61 @@ enum MappingFontPreparer {
         guard let font else { return true }
         let digest = SHA256.hash(data: font.data).map { String(format: "%02x", $0) }.joined()
         let token = MappingFontStore.tokenPrefix + String(digest.prefix(20))
-        guard await MappingFontStore.shared.prepare(token: token, spec: font) else { return false }
+        guard await MappingFontStore.shared.prepare(token: token, spec: font) else {
+            Diagnostics.log("MappingFont", "apply FAILED family=\(mappingFontShort(font.family, limit: 40)) media=\(font.mediaType) bytes=\(font.data.count) token=\(mappingFontShort(token, limit: 16))")
+            return false
+        }
         let target = font.family
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
             .lowercased()
+        var totalParts = 0
+        var rewritten = 0
+        var unresolved = Set<String>()
         for blockIndex in content.blocks.indices {
             for partIndex in content.blocks[blockIndex].parts.indices {
-                let family = content.blocks[blockIndex].parts[partIndex].fontFamily?
+                totalParts += 1
+                guard let rawFamily = content.blocks[blockIndex].parts[partIndex].fontFamily else { continue }
+                let family = rawFamily
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                     .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
                     .lowercased()
                 if family == target {
                     content.blocks[blockIndex].parts[partIndex].fontFamily = token
+                    rewritten += 1
+                } else if !family.hasPrefix(MappingFontStore.tokenPrefix) {
+                    unresolved.insert(rawFamily)
                 }
             }
         }
+        let unresolvedSummary = unresolved.prefix(4).map { mappingFontShort($0, limit: 32) }.joined(separator: ",")
+        Diagnostics.log("MappingFont", "apply OK family=\(mappingFontShort(font.family, limit: 40)) media=\(font.mediaType) bytes=\(font.data.count) token=\(mappingFontShort(token, limit: 16)) parts=\(totalParts) rewritten=\(rewritten) unresolved=\(unresolved.count) [\(unresolvedSummary)]")
         return true
     }
 
     static func ensureLoaded(for content: ChapterContent) {
         var tokens = Set<String>()
+        var unresolved = Set<String>()
+        var totalParts = 0
+        var fontParts = 0
         for block in content.blocks {
             for part in block.parts {
-                if let family = part.fontFamily, family.hasPrefix(MappingFontStore.tokenPrefix) {
+                totalParts += 1
+                guard let family = part.fontFamily, !family.isEmpty else { continue }
+                fontParts += 1
+                if family.hasPrefix(MappingFontStore.tokenPrefix) {
                     tokens.insert(family)
+                } else {
+                    unresolved.insert(family.trimmingCharacters(in: .whitespacesAndNewlines))
                 }
             }
         }
-        if !tokens.isEmpty {
-            MappingFontStore.shared.ensureLoaded(tokens)
+        var loaded = 0
+        for token in tokens where MappingFontStore.shared.font(token: token) != nil {
+            loaded += 1
         }
+        let unresolvedSummary = unresolved.prefix(4).map { mappingFontShort($0, limit: 32) }.joined(separator: ",")
+        Diagnostics.log("MappingFont", "ensureLoaded parts=\(totalParts) fontParts=\(fontParts) tokens=\(tokens.count) loaded=\(loaded) unresolved=\(unresolved.count) [\(unresolvedSummary)]")
     }
 }
 
@@ -449,6 +529,8 @@ final class Woff2Converter {
     static let shared = Woff2Converter()
 
     func convert(_ data: Data) async -> Data? {
+        let started = Date()
+        Diagnostics.log("MappingFont", "woff2 convert start in=\(data.count)B magic=\(mappingFontMagicHex(data))")
         guard let script = Self.bindingScript() else {
             Diagnostics.log("MappingFont", "woff2 binding resource missing")
             return nil
@@ -463,7 +545,7 @@ final class Woff2Converter {
         do {
             try await session.load(html: html)
         } catch {
-            Diagnostics.log("MappingFont", "woff2 page load failed: \(error.localizedDescription)")
+            Diagnostics.log("MappingFont", "woff2 page load failed \(Int(Date().timeIntervalSince(started) * 1000))ms: \(error.localizedDescription)")
             return nil
         }
         guard let webView = session.webView else { return nil }
@@ -496,12 +578,13 @@ final class Woff2Converter {
                 contentWorld: .page
             )
             guard let base64 = result as? String, let decoded = Data(base64Encoded: base64) else {
-                Diagnostics.log("MappingFont", "woff2 conversion returned invalid data")
+                Diagnostics.log("MappingFont", "woff2 conversion returned invalid data \(Int(Date().timeIntervalSince(started) * 1000))ms")
                 return nil
             }
+            Diagnostics.log("MappingFont", "woff2 convert OK in=\(data.count)B out=\(decoded.count)B \(Int(Date().timeIntervalSince(started) * 1000))ms")
             return decoded
         } catch {
-            Diagnostics.log("MappingFont", "woff2 conversion failed: \(error.localizedDescription)")
+            Diagnostics.log("MappingFont", "woff2 conversion failed \(Int(Date().timeIntervalSince(started) * 1000))ms: \(error.localizedDescription)")
             return nil
         }
     }
