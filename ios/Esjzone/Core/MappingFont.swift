@@ -100,6 +100,32 @@ enum MappingFontExtractor {
                 .joined(separator: ",")
             let contentAttrs = "class=\(mappingFontShort(content.attrT("class"), limit: 48)) id=\(mappingFontShort(content.id(), limit: 24)) style=\(mappingFontShort(content.attrT("style"), limit: 48))"
             Diagnostics.log("MappingFont", "extract: no inline font-family in content \(contentAttrs) ancestorFonts=[\(ancestorSummary)] docStyles=\(styleCount) docLinks=\(linkCount) stylesheets=[\(stylesheetHrefs)] scriptFontHits=\(scriptFontHits) docDecls=\(fontDeclarations.count) decls=[\(declarationSummary)] \(markerSummary) sample=[\(textSample)] hex=[\(scalarHex)]")
+            let styleSnippets = doc.q("style").enumerated().map { index, style -> String in
+                let dataText = style.data()
+                let css = dataText.isEmpty ? style.htmlT() : dataText
+                return "s\(index)(\(css.count))=[\(mappingFontShort(css, limit: 360))]"
+            }.joined(separator: " ")
+            Diagnostics.log("MappingFont", "extract: styles \(styleSnippets)")
+            let inlineScripts = doc.q("script").filter { $0.attrT("src").isEmpty }
+            let inlineScriptSnippets = inlineScripts.enumerated().filter { _, script in
+                let text = script.htmlT().lowercased()
+                return text.contains("font") || text.contains("style") || text.contains("decode") || text.contains("replace")
+                    || text.contains("base64") || text.contains("atob") || text.contains("fromcharcode") || text.contains("innerhtml")
+            }.prefix(4).map { index, script -> String in
+                "j\(index)(\(script.htmlT().count))=[\(mappingFontShort(script.htmlT(), limit: 200))]"
+            }.joined(separator: " ")
+            Diagnostics.log("MappingFont", "extract: inlineScripts total=\(inlineScripts.count) matched=[\(inlineScriptSnippets)]")
+            let contentHTML = (try? content.html()) ?? ""
+            let tagCounts = ["span", "p", "div", "font", "ruby", "br", "img", "style", "script"].map { tag in
+                "\(tag)=\(content.q(tag).count)"
+            }.joined(separator: ",")
+            let styleAttrSamples = content.q("[style]").prefix(4).compactMap { element -> String? in
+                let value = mappingFontShort(element.attrT("style"), limit: 80)
+                return value.isEmpty ? nil : "\(element.tagName())[\(value)]"
+            }.joined(separator: " ")
+            let classNames = Array(Set(content.q("[class]").map { $0.attrT("class") })).prefix(6)
+            let classSummary = classNames.joined(separator: ",")
+            Diagnostics.log("MappingFont", "extract: contentHTML bytes=\(contentHTML.count) tags=[\(tagCounts)] styleAttrs=[\(styleAttrSamples)] classes=[\(classSummary)] prefix=[\(mappingFontShort(contentHTML, limit: 360))]")
             return nil
         }
         Diagnostics.log("MappingFont", "extract: used=[\(usedSummary)] docDecls=\(fontDeclarations.count)")
