@@ -22,9 +22,18 @@ enum ReaderTextRenderer {
         for part in block.parts {
             let rawSize = part.fontSizePx ?? Int(preferences.fontSize)
             let size = CGFloat(min(max(rawSize, 10), 44))
-            var font = preferences.font.font(size: size, weight: part.bold ? .bold : .regular)
-            if part.italic { font = font.italic() }
-            var piece = Text(ChineseConverter.convert(part.text, variant: context.variant)).font(font)
+            let mappingToken = MappingFontStore.mappingToken(from: part.fontFamily)
+            let mappedFont = mappingToken.flatMap { MappingFontStore.shared.swiftUIFont(token: $0, size: size) }
+            var font: Font
+            if let mappedFont {
+                font = mappedFont
+            } else {
+                var fallback = preferences.font.font(size: size, weight: part.bold ? .bold : .regular)
+                if part.italic { fallback = fallback.italic() }
+                font = fallback
+            }
+            let displayed = mappedFont != nil ? part.text : ChineseConverter.convert(part.text, variant: context.variant)
+            var piece = Text(displayed).font(font)
             if part.underline { piece = piece.underline() }
             if part.strike { piece = piece.strikethrough() }
             if let color = part.color {
@@ -35,8 +44,11 @@ enum ReaderTextRenderer {
             }
             output = output + piece
             if let ruby = part.ruby, !ruby.isEmpty {
-                var rubyText = Text(ChineseConverter.convert(ruby, variant: context.variant))
-                    .font(preferences.font.font(size: max(9, size * 0.45)))
+                let rubySize = max(9, size * 0.45)
+                let rubyMapped = mappingToken.flatMap { MappingFontStore.shared.swiftUIFont(token: $0, size: rubySize) }
+                let rubyTextValue = rubyMapped != nil ? ruby : ChineseConverter.convert(ruby, variant: context.variant)
+                var rubyText = Text(rubyTextValue)
+                    .font(rubyMapped ?? preferences.font.font(size: rubySize))
                     .baselineOffset(size * 0.35)
                 if let color = part.color {
                     rubyText = rubyText.foregroundColor(color.color)

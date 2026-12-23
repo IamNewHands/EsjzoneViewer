@@ -1,0 +1,558 @@
+import Foundation
+import SwiftSoup
+import CryptoKit
+import Compression
+import CoreText
+import UIKit
+import WebKit
+import SwiftUI
+
+struct MappingFontSpec {
+    let family: String
+    let mediaType: String
+    let data: Data
+}
+
+// MARK: - Extraction
+
+enum MappingFontExtractor {
+    private struct FontDeclaration {
+        let family: String
+        let url: String
+    }
+
+    static func extract(content: Element, doc: Document, extraHTML: String? = nil) -> MappingFontSpec? {
+        var usedFamilies = Set<String>()
+        func walk(_ element: Element) {
+            if let family = ContentParser.firstFontFamily(inStyle: element.attrT("style")) {
+                usedFamilies.insert(family.lowercased())
+            }
+            for child in element.childrenArray() {
+                walk(child)
+            }
+        }
+        walk(content)
+        guard !usedFamilies.isEmpty else { return nil }
+
+        var documents = [doc]
+        if let extraHTML, let extraDoc = HTMLParsers.parseDocument(extraHTML, baseURL: "https://" + EsjzoneURL.defaultDomain) {
+            documents.append(extraDoc)
+        }
+        var fontDeclarations: [FontDeclaration] = []
+        for document in documents {
+            fontDeclarations += declarations(in: document)
+        }
+        for declaration in fontDeclarations {
+            let normalized = declaration.family
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                .lowercased()
+            guard usedFamilies.contains(normalized) else { continue }
+            guard let parsed = decodeDataURL(declaration.url) else { continue }
+            let media = parsed.mediaType.lowercased()
+            let isFont = media.contains("woff2") || media.contains("woff") || media.contains("ttf")
+                || media.contains("truetype") || media.contains("opentype") || media.contains("otf")
+            guard isFont, !parsed.data.isEmpty else { continue }
+            return MappingFontSpec(family: declaration.family, mediaType: media, data: parsed.data)
+        }
+        return nil
+    }
+
+    private static func declarations(in document: Document) -> [FontDeclaration] {
+        var result: [FontDeclaration] = []
+        for link in document.q("link") {
+            let href = link.attrT("href")
+            guard href.lowercased().hasPrefix("data:text/css") else { continue }
+            guard let decoded = decodeDataURL(href),
+                  let css = String(data: decoded.data, encoding: .utf8) else { continue }
+            result += parseFontFaces(css)
+        }
+        for style in document.q("style") {
+            let dataText = style.data()
+            let css = dataText.isEmpty ? style.htmlT() : dataText
+            result += parseFontFaces(css)
+        }
+        for element in document.q("[onerror]") {
+            let script = element.attrT("onerror")
+            if !script.isEmpty {
+                result += parseFontFaces(script)
+            }
+        }
+        return result
+    }
+
+    private static func parseFontFaces(_ css: String) -> [FontDeclaration] {
+        guard !css.isEmpty else { return [] }
+        let ns = css as NSString
+        let blockRegex = try? NSRegularExpression(
+            pattern: "@font-face\\s*\\{([^}]*)\\}",
+            options: [.caseInsensitive, .dotMatchesLineSeparators]
+        )
+        let familyRegex = try? NSRegularExpression(
+            pattern: "font-family\\s*:\\s*(?:\\\\?\"([^\"]+)\\\\?\"|\\\\?'([^']+)'|([^;}]+))",
+            options: [.caseInsensitive]
+        )
+        let urlRegex = try? NSRegularExpression(
+            pattern: "url\\(\\s*(?:\\\\?['\"])?(data:[^)'\"]+)(?:\\\\?['\"])?\\s*\\)",
+            options: [.caseInsensitive, .dotMatchesLineSeparators]
+        )
+        guard let blockRegex, let familyRegex, let urlRegex else { return [] }
+        let matches = blockRegex.matches(in: css, range: NSRange(location: 0, length: ns.length))
+        var result: [FontDeclaration] = []
+        for match in matches where match.numberOfRanges > 1 {
+            let block = ns.substring(with: match.range(at: 1))
+            let nsBlock = block as NSString
+            guard let familyMatch = familyRegex.firstMatch(in: block, range: NSRange(location: 0, length: nsBlock.length)) else { continue }
+            var family = ""
+            for group in 1..<familyMatch.numberOfRanges where familyMatch.range(at: group).location != NSNotFound {
+                family = nsBlock.substring(with: familyMatch.range(at: group))
+                if !family.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { break }
+            }
+            family = (family.split(separator: ",", maxSplits: 1).first.map(String.init) ?? family)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            guard !family.isEmpty else { continue }
+            guard let urlMatch = urlRegex.firstMatch(in: block, range: NSRange(location: 0, length: nsBlock.length)),
+                  urlMatch.numberOfRanges > 1 else { continue }
+            let url = nsBlock.substring(with: urlMatch.range(at: 1))
+            result.append(FontDeclaration(family: family, url: url))
+        }
+        return result
+    }
+
+    static func decodeDataURL(_ raw: String) -> (mediaType: String, data: Data)? {
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value.lowercased().hasPrefix("data:"), let comma = value.firstIndex(of: ",") else { return nil }
+        let metaStart = value.index(value.startIndex, offsetBy: 5)
+        let meta = String(value[metaStart..<comma])
+        let parts = meta.split(separator: ";").map { String($0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        let mediaType = parts.first ?? "text/plain"
+        let isBase64 = parts.dropFirst().contains("base64")
+        let payload = String(value[value.index(after: comma)...])
+        if isBase64 {
+            guard let data = Data(base64Encoded: payload, options: [.ignoreUnknownCharacters]) else { return nil }
+            return (mediaType, data)
+        }
+        guard let decoded = payload.removingPercentEncoding else { return nil }
+        return (mediaType, Data(decoded.utf8))
+    }
+}
+
+// MARK: - Store & preparation
+
+final class MappingFontStore: @unchecked Sendable {
+    static let shared = MappingFontStore()
+    static let tokenPrefix = "esjmap-"
+
+    private let lock = NSLock()
+    private var fonts: [String: CGFont] = [:]
+    private var missing = Set<String>()
+    private let directory: URL
+
+    private init() {
+        directory = LocalStore.rootDirectory.appendingPathComponent("MappingFonts", isDirectory: true)
+    }
+
+    func font(token: String) -> CGFont? {
+        guard token.hasPrefix(Self.tokenPrefix) else { return nil }
+        if let cached = cachedFont(token: token) { return cached }
+        if isKnownMissing(token: token) { return nil }
+        let url = directory.appendingPathComponent(token + ".ttf")
+        guard let data = try? Data(contentsOf: url), let font = Self.makeCGFont(data) else {
+            markMissing(token: token)
+            return nil
+        }
+        store(font, token: token)
+        return font
+    }
+
+    func ctFont(token: String, size: CGFloat) -> CTFont? {
+        guard let font = font(token: token) else { return nil }
+        return CTFontCreateWithGraphicsFont(font, size, nil, nil)
+    }
+
+    func uiFont(token: String, size: CGFloat) -> UIFont? {
+        guard let ctFont = ctFont(token: token, size: size) else { return nil }
+        return ctFont as UIFont
+    }
+
+    func swiftUIFont(token: String, size: CGFloat) -> Font? {
+        guard let ctFont = ctFont(token: token, size: size) else { return nil }
+        return Font(ctFont)
+    }
+
+    static func mappingToken(from family: String?) -> String? {
+        guard let family, family.hasPrefix(tokenPrefix) else { return nil }
+        return family
+    }
+
+    func prepare(token: String, spec: MappingFontSpec) async -> Bool {
+        if font(token: token) != nil { return true }
+        let media = spec.mediaType.lowercased()
+        let converted: Data?
+        if media.contains("woff2") {
+            converted = await Woff2Converter.shared.convert(spec.data)
+        } else if media.contains("woff") {
+            converted = WoffConverter.decode(spec.data)
+        } else {
+            converted = Self.normalizeSFNT(spec.data)
+        }
+        guard let ttf = converted, let font = Self.makeCGFont(ttf) else { return false }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? ttf.write(to: directory.appendingPathComponent(token + ".ttf"), options: .atomic)
+        store(font, token: token)
+        return true
+    }
+
+    func ensureLoaded(_ tokens: Set<String>) {
+        for token in tokens {
+            _ = font(token: token)
+        }
+    }
+
+    private func cachedFont(token: String) -> CGFont? {
+        lock.lock()
+        defer { lock.unlock() }
+        return fonts[token]
+    }
+
+    private func isKnownMissing(token: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return missing.contains(token)
+    }
+
+    private func markMissing(token: String) {
+        lock.lock()
+        missing.insert(token)
+        lock.unlock()
+    }
+
+    private func store(_ font: CGFont, token: String) {
+        lock.lock()
+        fonts[token] = font
+        missing.remove(token)
+        lock.unlock()
+    }
+
+    private static func normalizeSFNT(_ data: Data) -> Data? {
+        guard data.count >= 12 else { return nil }
+        let signature = data.prefix(4).map { UInt8($0) }
+        let valid = signature == [0x00, 0x01, 0x00, 0x00]
+            || signature == Array("OTTO".utf8)
+            || signature == Array("true".utf8)
+        return valid ? data : nil
+    }
+
+    private static func makeCGFont(_ data: Data) -> CGFont? {
+        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+        return CGFont(provider)
+    }
+}
+
+enum MappingFontPreparer {
+    static func apply(_ font: MappingFontSpec?, to content: inout ChapterContent) async -> Bool {
+        guard let font else { return true }
+        let digest = SHA256.hash(data: font.data).map { String(format: "%02x", $0) }.joined()
+        let token = MappingFontStore.tokenPrefix + String(digest.prefix(20))
+        guard await MappingFontStore.shared.prepare(token: token, spec: font) else { return false }
+        let target = font.family
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+            .lowercased()
+        for blockIndex in content.blocks.indices {
+            for partIndex in content.blocks[blockIndex].parts.indices {
+                let family = content.blocks[blockIndex].parts[partIndex].fontFamily?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+                    .lowercased()
+                if family == target {
+                    content.blocks[blockIndex].parts[partIndex].fontFamily = token
+                }
+            }
+        }
+        return true
+    }
+
+    static func ensureLoaded(for content: ChapterContent) {
+        var tokens = Set<String>()
+        for block in content.blocks {
+            for part in block.parts {
+                if let family = part.fontFamily, family.hasPrefix(MappingFontStore.tokenPrefix) {
+                    tokens.insert(family)
+                }
+            }
+        }
+        if !tokens.isEmpty {
+            MappingFontStore.shared.ensureLoaded(tokens)
+        }
+    }
+}
+
+// MARK: - WOFF 1.0
+
+enum WoffConverter {
+    static func decode(_ data: Data) -> Data? {
+        guard data.count >= 44 else { return nil }
+        func u16(_ offset: Int) -> Int {
+            (Int(data[offset]) << 8) | Int(data[offset + 1])
+        }
+        func u32(_ offset: Int) -> UInt32 {
+            (UInt32(data[offset]) << 24) | (UInt32(data[offset + 1]) << 16)
+                | (UInt32(data[offset + 2]) << 8) | UInt32(data[offset + 3])
+        }
+        guard u32(0) == 0x774F4646 else { return nil }
+        let flavor = u32(4)
+        let numTables = u16(12)
+        guard numTables > 0, data.count >= 44 + numTables * 20 else { return nil }
+        var tables: [(tag: UInt32, data: Data)] = []
+        for index in 0..<numTables {
+            let record = 44 + index * 20
+            let tag = u32(record)
+            let offset = Int(u32(record + 4))
+            let compressedLength = Int(u32(record + 8))
+            let originalLength = Int(u32(record + 12))
+            guard offset >= 44, compressedLength >= 0, originalLength >= 0,
+                  offset + compressedLength <= data.count else { return nil }
+            let chunk = data.subdata(in: offset..<(offset + compressedLength))
+            let tableData: Data
+            if compressedLength < originalLength {
+                guard let inflated = inflateZlib(chunk, expected: originalLength) else { return nil }
+                tableData = inflated
+            } else {
+                tableData = chunk
+            }
+            guard tableData.count == originalLength else { return nil }
+            tables.append((tag: tag, data: tableData))
+        }
+        return buildSFNT(flavor: flavor, tables: tables)
+    }
+
+    private static func inflateZlib(_ data: Data, expected: Int) -> Data? {
+        guard expected > 0 else { return Data() }
+        if let result = inflate(data, expected: expected) { return result }
+        // 兼容仅接受裸 deflate 的实现：去掉 zlib 头和 Adler-32 尾部再试。
+        guard data.count > 6 else { return nil }
+        let header = (Int(data[data.startIndex]) << 8) | Int(data[data.startIndex + 1])
+        if header % 31 == 0 {
+            let raw = data.subdata(in: (data.startIndex + 2)..<(data.endIndex - 4))
+            return inflate(raw, expected: expected)
+        }
+        return nil
+    }
+
+    private static func inflate(_ data: Data, expected: Int) -> Data? {
+        var destination = Data(count: expected)
+        let written = destination.withUnsafeMutableBytes { dstBuffer -> Int in
+            guard let dst = dstBuffer.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+            return data.withUnsafeBytes { srcBuffer -> Int in
+                guard let src = srcBuffer.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                return compression_decode_buffer(dst, expected, src, data.count, nil, COMPRESSION_ZLIB)
+            }
+        }
+        guard written == expected else { return nil }
+        return destination
+    }
+
+    private static func buildSFNT(flavor: UInt32, tables: [(tag: UInt32, data: Data)]) -> Data? {
+        let sorted = tables.sorted { $0.tag < $1.tag }
+        let count = sorted.count
+        guard count > 0 else { return nil }
+        var pow2 = 1
+        var selector = 0
+        while pow2 * 2 <= count {
+            pow2 *= 2
+            selector += 1
+        }
+        let searchRange = pow2 * 16
+        let rangeShift = count * 16 - searchRange
+
+        var header = Data()
+        func appendU16(_ value: Int, to target: inout Data) {
+            target.append(UInt8((value >> 8) & 0xFF))
+            target.append(UInt8(value & 0xFF))
+        }
+        func appendU32(_ value: UInt32, to target: inout Data) {
+            appendU16(Int((value >> 16) & 0xFFFF), to: &target)
+            appendU16(Int(value & 0xFFFF), to: &target)
+        }
+        appendU32(flavor, to: &header)
+        appendU16(count, to: &header)
+        appendU16(searchRange, to: &header)
+        appendU16(selector, to: &header)
+        appendU16(rangeShift, to: &header)
+
+        var prepared: [(tag: UInt32, offset: Int, length: Int, checksum: UInt32, data: Data)] = []
+        var offset = 12 + count * 16
+        for table in sorted {
+            var tableData = table.data
+            if table.tag == 0x68656164, tableData.count >= 12 {
+                for index in 8..<12 {
+                    tableData[tableData.startIndex + index] = 0
+                }
+            }
+            let checksum = Self.checksum(tableData)
+            prepared.append((table.tag, offset, tableData.count, checksum, tableData))
+            let padded = tableData.count + ((4 - tableData.count % 4) % 4)
+            offset += padded
+        }
+
+        var directory = Data()
+        for item in prepared {
+            appendU32(item.tag, to: &directory)
+            appendU32(item.checksum, to: &directory)
+            appendU32(UInt32(item.offset), to: &directory)
+            appendU32(UInt32(item.length), to: &directory)
+        }
+        var output = header
+        output.append(directory)
+        for item in prepared {
+            output.append(item.data)
+            let padding = (4 - item.data.count % 4) % 4
+            if padding > 0 { output.append(Data(count: padding)) }
+        }
+        if let head = prepared.first(where: { $0.tag == 0x68656164 }), head.length >= 12 {
+            let checksum = Self.checksum(output)
+            let adjustment = 0xB1B0AFBA &- checksum
+            let start = head.offset + 8
+            output[start] = UInt8((adjustment >> 24) & 0xFF)
+            output[start + 1] = UInt8((adjustment >> 16) & 0xFF)
+            output[start + 2] = UInt8((adjustment >> 8) & 0xFF)
+            output[start + 3] = UInt8(adjustment & 0xFF)
+        }
+        return output
+    }
+
+    private static func checksum(_ data: Data) -> UInt32 {
+        var sum: UInt32 = 0
+        var index = 0
+        let count = data.count
+        while index < count {
+            var word: UInt32 = 0
+            for byteIndex in 0..<4 {
+                word <<= 8
+                if index + byteIndex < count {
+                    word |= UInt32(data[data.startIndex + index + byteIndex])
+                }
+            }
+            sum = sum &+ word
+            index += 4
+        }
+        return sum
+    }
+}
+
+// MARK: - WOFF 2.0 (WKWebView + wawoff2)
+
+@MainActor
+final class Woff2Converter {
+    static let shared = Woff2Converter()
+
+    func convert(_ data: Data) async -> Data? {
+        guard let script = Self.bindingScript() else {
+            Diagnostics.log("MappingFont", "woff2 binding resource missing")
+            return nil
+        }
+        let html = """
+        <!doctype html><html><head><meta charset="utf-8"><script>
+        var Module = { onRuntimeInitialized: function() { window.__woff2Ready = true; } };
+        setTimeout(function() { window.__woff2Error = true; }, 10000);
+        </script><script>\(script)</script></head><body></body></html>
+        """
+        let session = Woff2Session()
+        do {
+            try await session.load(html: html)
+        } catch {
+            Diagnostics.log("MappingFont", "woff2 page load failed: \(error.localizedDescription)")
+            return nil
+        }
+        guard let webView = session.webView else { return nil }
+        let body = """
+        await new Promise((resolve, reject) => {
+          const started = Date.now();
+          const timer = setInterval(() => {
+            if (window.__woff2Ready) { clearInterval(timer); resolve(); }
+            else if (window.__woff2Error || Date.now() - started > 12000) {
+              clearInterval(timer);
+              reject(new Error("woff2 init timeout"));
+            }
+          }, 25);
+        });
+        const input = Uint8Array.from(atob(fontBase64), c => c.charCodeAt(0));
+        const output = Module.decompress(input);
+        if (!output) throw new Error("woff2 decode failed");
+        let binary = "";
+        const chunk = 0x8000;
+        for (let i = 0; i < output.length; i += chunk) {
+          binary += String.fromCharCode.apply(null, output.subarray(i, i + chunk));
+        }
+        return btoa(binary);
+        """
+        do {
+            let result = try await webView.callAsyncJavaScript(
+                body,
+                arguments: ["fontBase64": data.base64EncodedString()],
+                in: nil,
+                contentWorld: .page
+            )
+            guard let base64 = result as? String, let decoded = Data(base64Encoded: base64) else {
+                Diagnostics.log("MappingFont", "woff2 conversion returned invalid data")
+                return nil
+            }
+            return decoded
+        } catch {
+            Diagnostics.log("MappingFont", "woff2 conversion failed: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    private static func bindingScript() -> String? {
+        guard let url = Bundle.main.url(forResource: "MappingFontWoff2", withExtension: "js"),
+              let script = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        return script
+    }
+}
+
+@MainActor
+private final class Woff2Session: NSObject, WKNavigationDelegate {
+    private(set) var webView: WKWebView?
+    private var loadContinuation: CheckedContinuation<Void, Error>?
+    private var timeoutTask: Task<Void, Never>?
+
+    func load(html: String) async throws {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: configuration)
+        view.navigationDelegate = self
+        webView = view
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            loadContinuation = continuation
+            view.loadHTMLString(html, baseURL: nil)
+            timeoutTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                guard !Task.isCancelled else { return }
+                self?.finish(.failure(NSError(domain: "MappingFont", code: 1)))
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        finish(.success(()))
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        finish(.failure(error))
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        finish(.failure(error))
+    }
+
+    private func finish(_ result: Result<Void, Error>) {
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        guard let continuation = loadContinuation else { return }
+        loadContinuation = nil
+        continuation.resume(with: result)
+    }
+}

@@ -139,6 +139,7 @@ struct ReaderText: Codable, Hashable {
     var background: RGBColor? = nil
     var link: String? = nil
     var ruby: String? = nil
+    var fontFamily: String? = nil
 }
 
 enum ReaderBlockKind: String, Codable, Hashable {

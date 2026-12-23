@@ -15,9 +15,23 @@ enum ContentParser {
     static func parseBlocks(from container: Element, baseURL: String) -> [ReaderBlock] {
         var builder = BlockBuilder(baseURL: baseURL)
         builder.currentAlignment = alignment(of: container)
-        builder.visitChildren(of: container, styles: InlineStyle(), alignment: builder.currentAlignment)
+        var baseStyles = InlineStyle()
+        baseStyles.fontFamily = firstFontFamily(inStyle: container.attrT("style"))
+        builder.visitChildren(of: container, styles: baseStyles, alignment: builder.currentAlignment)
         builder.flush()
         return builder.blocks
+    }
+
+    static func firstFontFamily(inStyle style: String) -> String? {
+        guard !style.isEmpty,
+              let raw = HTMLParsers.firstMatch(in: style, pattern: "font-family\\s*:\\s*([^;}]+)") else { return nil }
+        let first = raw.split(separator: ",", maxSplits: 1).first.map(String.init) ?? raw
+        let trimmed = first.trimmingCharacters(in: .whitespacesAndNewlines)
+        let unquoted = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        guard !unquoted.isEmpty else { return nil }
+        let lower = unquoted.lowercased()
+        if ["inherit", "initial", "unset", "revert", "revert-layer"].contains(lower) { return nil }
+        return unquoted
     }
 
     static func alignment(of element: Element) -> String? {
@@ -75,6 +89,9 @@ enum ContentParser {
         }
         let css = element.attrT("style")
         if !css.isEmpty {
+            if let family = firstFontFamily(inStyle: css) {
+                style.fontFamily = family
+            }
             let compact = css.replacingOccurrences(of: " ", with: "")
             if let bg = parseRGBA(in: compact, pattern: "background-color:rgba?\\(([0-9]+),([0-9]+),([0-9]+)") {
                 style.background = bg
@@ -144,6 +161,7 @@ struct InlineStyle {
     var background: RGBColor? = nil
     var link: String? = nil
     var ruby: String? = nil
+    var fontFamily: String? = nil
 }
 
 private struct BlockBuilder {
@@ -193,23 +211,24 @@ private struct BlockBuilder {
         let isBlock = ContentParser.isBlock(element) || ContentParser.hasBlockDescendants(element)
         if isBlock {
             flush()
+            let blockStyles = ContentParser.inlineStyle(for: element, base: styles, baseURL: baseURL)
             let previousAlignment = currentAlignment
             currentAlignment = elementAlignment
             if tag == "details" {
                 if let summary = element.childrenArray().first(where: { $0.tagLower() == "summary" }) {
-                    var summaryStyles = styles
+                    var summaryStyles = blockStyles
                     summaryStyles.bold = true
                     visitChildren(of: summary, styles: summaryStyles, alignment: elementAlignment)
                     flush()
                 }
                 for child in element.getChildNodes() {
                     if let childElement = child as? Element, childElement.tagLower() == "summary" { continue }
-                    visit(node: child, styles: styles, alignment: elementAlignment)
+                    visit(node: child, styles: blockStyles, alignment: elementAlignment)
                 }
                 emitDivider()
             } else {
                 for child in element.getChildNodes() {
-                    visit(node: child, styles: styles, alignment: elementAlignment)
+                    visit(node: child, styles: blockStyles, alignment: elementAlignment)
                 }
             }
             flush()
@@ -300,5 +319,6 @@ private struct BlockBuilder {
         item.background = style.background
         item.link = style.link
         item.ruby = style.ruby
+        item.fontFamily = style.fontFamily
     }
 }

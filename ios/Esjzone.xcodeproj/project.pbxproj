@@ -8,10 +8,12 @@
 
 /* Begin PBXBuildFile section */
 		A10000000000000000000012 /* SwiftSoup in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000011 /* SwiftSoup */; };
+		A10000000000000000000021 /* MappingFontWoff2.js in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000022 /* MappingFontWoff2.js */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		A10000000000000000000005 /* Esjzone.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Esjzone.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000000000000000000022 /* MappingFontWoff2.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = Resources/MappingFontWoff2.js; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -38,6 +40,7 @@
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000004 /* Esjzone */,
+				A10000000000000000000022 /* MappingFontWoff2.js */,
 				A10000000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -119,6 +122,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10000000000000000000021 /* MappingFontWoff2.js in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

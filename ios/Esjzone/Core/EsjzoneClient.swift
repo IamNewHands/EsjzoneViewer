@@ -726,44 +726,67 @@ final class EsjzoneClient: @unchecked Sendable {
         let targetURL = EsjzoneURL.resolve(chapter.url, base: base)
         guard !targetURL.isEmpty else { throw EsjError.invalidURL }
         if allowDownloaded, let downloaded = DownloadManager.shared.chapter(novelUrl: novelUrl, chapterUrl: targetURL) {
+            MappingFontPreparer.ensureLoaded(for: downloaded)
             return downloaded
         }
         let source = chapterSource(for: targetURL)
         switch source {
         case .esj:
             let key = pageCacheKey(auth: auth, url: targetURL)
-            let parsedKey = "chapter-parsed|" + key
+            let parsedKey = "chapter-parsed-v2|" + key
             if !forceRefresh, let cached = PageCache.shared.readJSON(ChapterContent.self, key: parsedKey, maxAge: PageCacheTTL.chapter),
                cached.comments != nil {
+                MappingFontPreparer.ensureLoaded(for: cached)
                 return cached
             }
             if !forceRefresh, let cachedHTML = PageCache.shared.read(key: key, maxAge: PageCacheTTL.chapter),
-               let parsed = try? HTMLParsers.parseChapter(cachedHTML, chapter: chapter, url: targetURL) {
-                PageCache.shared.writeJSON(parsed, key: parsedKey)
-                return parsed
+               let result = try? HTMLParsers.parseChapterWithFont(cachedHTML, chapter: chapter, url: targetURL) {
+                var content = result.content
+                var prepared = true
+                if let font = result.font {
+                    prepared = await MappingFontPreparer.apply(font, to: &content)
+                }
+                if prepared || result.font == nil {
+                    PageCache.shared.writeJSON(content, key: parsedKey)
+                }
+                return content
             }
             let staleParsed = PageCache.shared.readStaleJSON(ChapterContent.self, key: parsedKey)
             let staleHTML = PageCache.shared.readStale(key: key)
-            func staleContent() -> ChapterContent? {
-                if let staleParsed { return staleParsed }
-                if let staleHTML, let parsed = try? HTMLParsers.parseChapter(staleHTML, chapter: chapter, url: targetURL) {
-                    return parsed
+            func staleContent() async -> ChapterContent? {
+                if let staleParsed {
+                    MappingFontPreparer.ensureLoaded(for: staleParsed)
+                    return staleParsed
+                }
+                if let staleHTML, let result = try? HTMLParsers.parseChapterWithFont(staleHTML, chapter: chapter, url: targetURL) {
+                    var content = result.content
+                    if let font = result.font {
+                        _ = await MappingFontPreparer.apply(font, to: &content)
+                    }
+                    return content
                 }
                 return nil
             }
             do {
                 let html = try await fetchHTML(url: targetURL, kind: .chapter)
-                let parsed = try HTMLParsers.parseChapter(html, chapter: chapter, url: targetURL)
+                let result = try HTMLParsers.parseChapterWithFont(html, chapter: chapter, url: targetURL)
+                var content = result.content
+                var prepared = true
+                if let font = result.font {
+                    prepared = await MappingFontPreparer.apply(font, to: &content)
+                }
                 PageCache.shared.write(key: key, body: html)
-                PageCache.shared.writeJSON(parsed, key: parsedKey)
-                return parsed
+                if prepared || result.font == nil {
+                    PageCache.shared.writeJSON(content, key: parsedKey)
+                }
+                return content
             } catch let error as EsjError {
                 if case .passwordRequired = error { throw error }
                 if case .removed = error {
-                    if !forceRefresh, let stale = staleContent() { return stale }
+                    if !forceRefresh, let stale = await staleContent() { return stale }
                     throw error
                 }
-                if let stale = staleContent() { return stale }
+                if let stale = await staleContent() { return stale }
                 throw error
             }
         case .wenku8:
@@ -778,7 +801,7 @@ final class EsjzoneClient: @unchecked Sendable {
         let base = EsjzoneURL.baseForSession(auth)
         let targetURL = EsjzoneURL.resolve(chapter.url, base: base)
         guard !targetURL.isEmpty, chapterSource(for: targetURL) == .esj else { return }
-        let parsedKey = "chapter-parsed|" + pageCacheKey(auth: auth, url: targetURL)
+        let parsedKey = "chapter-parsed-v2|" + pageCacheKey(auth: auth, url: targetURL)
         if PageCache.shared.readJSON(ChapterContent.self, key: parsedKey, maxAge: PageCacheTTL.chapter) != nil { return }
         Task.detached(priority: .utility) { [weak self] in
             _ = try? await self?.getChapter(auth: auth, chapter: chapter, novelUrl: novelUrl, forceRefresh: false, allowDownloaded: true)
@@ -792,7 +815,12 @@ final class EsjzoneClient: @unchecked Sendable {
         let html = try await fetchHTML(url: targetURL, kind: .chapter)
         guard let doc = HTMLParsers.parseDocument(html, baseURL: targetURL) else { throw EsjError.parse("章节解析失败") }
         if !HTMLParsers.isPasswordProtectedChapter(doc) {
-            return try HTMLParsers.parseChapter(html, chapter: chapter, url: targetURL)
+            let result = try HTMLParsers.parseChapterWithFont(html, chapter: chapter, url: targetURL)
+            var content = result.content
+            if let font = result.font {
+                _ = await MappingFontPreparer.apply(font, to: &content)
+            }
+            return content
         }
         let token = try await requestAuthToken(auth: auth, url: targetURL)
         let endpoint = EsjzoneURL.resolve("/inc/forum_pw.php", base: base)
@@ -821,9 +849,11 @@ final class EsjzoneClient: @unchecked Sendable {
             throw EsjError.emptyContent
         }
         let blocks: [ReaderBlock]
+        var fragmentContent: Element?
         do {
             let fragmentDoc = try SwiftSoup.parseBodyFragment(unlockedHTML, targetURL)
             guard let fragmentBody = fragmentDoc.body() else { throw EsjError.emptyContent }
+            fragmentContent = fragmentBody
             blocks = ContentParser.parseBlocks(from: fragmentBody, baseURL: targetURL)
         } catch let error as EsjError {
             throw error
@@ -833,7 +863,7 @@ final class EsjzoneClient: @unchecked Sendable {
         if blocks.isEmpty { throw EsjError.emptyContent }
         let previous = HTMLParsers.parseChapterNav(doc.q1("a.btn-prev, a[rel='prev'], a[data-direction='previous']"), baseURL: targetURL)
         let next = HTMLParsers.parseChapterNav(doc.q1("a.btn-next, a[rel='next'], a[data-direction='next']"), baseURL: targetURL)
-        return ChapterContent(
+        var content = ChapterContent(
             title: chapter.name,
             url: targetURL,
             blocks: blocks,
@@ -842,6 +872,13 @@ final class EsjzoneClient: @unchecked Sendable {
             next: next,
             source: .esj
         )
+        if let fragmentContent {
+            let font = MappingFontExtractor.extract(content: fragmentContent, doc: doc, extraHTML: unlockedHTML)
+            if let font {
+                _ = await MappingFontPreparer.apply(font, to: &content)
+            }
+        }
+        return content
     }
 
     // MARK: - Wenku8 external

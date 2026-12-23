@@ -541,12 +541,16 @@ private struct ReaderPageLineLayout {
         for part in block.parts {
             let rawSize = part.fontSizePx ?? Int(preferences.fontSize)
             let size = CGFloat(min(max(rawSize, 10), 44))
-            let font = preferences.font.uiFont(size: size, weight: part.bold ? .bold : .regular)
-            let text = ChineseConverter.convert(part.text, variant: variant)
+            let mappingToken = MappingFontStore.mappingToken(from: part.fontFamily)
+            let customFont = mappingToken.flatMap { MappingFontStore.shared.uiFont(token: $0, size: size) }
+            let font = customFont ?? preferences.font.uiFont(size: size, weight: part.bold ? .bold : .regular)
+            let text = customFont != nil ? part.text : ChineseConverter.convert(part.text, variant: variant)
             attributed.append(NSAttributedString(string: text, attributes: [.font: font, .paragraphStyle: paragraph]))
             if let ruby = part.ruby, !ruby.isEmpty {
-                let rubyFont = preferences.font.uiFont(size: max(9, size * 0.45))
-                let rubyText = ChineseConverter.convert(ruby, variant: variant)
+                let rubySize = max(9, size * 0.45)
+                let customRubyFont = mappingToken.flatMap { MappingFontStore.shared.uiFont(token: $0, size: rubySize) }
+                let rubyFont = customRubyFont ?? preferences.font.uiFont(size: rubySize)
+                let rubyText = customRubyFont != nil ? ruby : ChineseConverter.convert(ruby, variant: variant)
                 attributed.append(NSAttributedString(string: rubyText, attributes: [
                     .font: rubyFont,
                     .baselineOffset: size * 0.35,
@@ -1281,7 +1285,9 @@ struct ReaderView: View {
             let step = max(metrics.viewport, 120)
             target = min(max(metrics.offset + CGFloat(direction) * step, 0), metrics.maxOffset)
         }
-        if direction > 0, model.nextChapter != nil, target >= metrics.maxOffset - tolerance {
+        if direction > 0, model.nextChapter != nil, metrics.offset >= metrics.maxOffset - tolerance {
+            // 只有当前已经滚动到整章最底部时才进入下一章。最后一页的内容起始位置可能
+            // 超过 maxOffset（受底部留白影响），若此时直接跳章会漏掉章节末尾正文。
             model.openNext(store: store)
             return
         }

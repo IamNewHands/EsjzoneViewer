@@ -611,6 +611,15 @@ enum HTMLParsers {
     }
 
     static func parseChapter(_ html: String, chapter: Chapter, url: String) throws -> ChapterContent {
+        try parseChapterWithFont(html, chapter: chapter, url: url).content
+    }
+
+    static func parseChapterWithFont(
+        _ html: String,
+        chapter: Chapter,
+        url: String,
+        extraHTML: String? = nil
+    ) throws -> (content: ChapterContent, font: MappingFontSpec?) {
         guard let doc = parseDocument(html, baseURL: url) else { throw EsjError.parse("章节解析失败") }
         if isPasswordProtectedChapter(doc) { throw EsjError.passwordRequired }
         guard let contentElement = selectChapterContent(doc) else { throw EsjError.emptyContent }
@@ -621,7 +630,7 @@ enum HTMLParsers {
         let likeButton = doc.q1(".btn-likes")
         let likes = parseOptionalCardCount(likeButton?.txt()) ?? 0
         let isLiked = likeButton?.hasClass("btn-warning") == true || likeButton?.hasClass("active") == true
-        return ChapterContent(
+        let content = ChapterContent(
             title: chapter.name,
             url: url,
             blocks: blocks,
@@ -633,6 +642,8 @@ enum HTMLParsers {
             isLiked: isLiked,
             comments: parseComments(doc, baseURL: url)
         )
+        let font = MappingFontExtractor.extract(content: contentElement, doc: doc, extraHTML: extraHTML)
+        return (content, font)
     }
 
     static func parseChapterNav(_ element: Element?, baseURL: String) -> Chapter? {
