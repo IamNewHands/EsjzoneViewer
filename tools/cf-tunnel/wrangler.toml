@@ -1,0 +1,12 @@
+name = "esj-tunnel"
+main = "worker.js"
+compatibility_date = "2026-12-23"
+workers_dev = false
+
+[vars]
+ALLOWED_HOSTS = "www.esjzone.cc,www.esjzone.one,esjzone.cc,esjzone.one"
+ORIGIN_OVERRIDES = "{}"
+
+[[routes]]
+pattern = "esj.baipiao6657.cc.cd"
+custom_domain = true
