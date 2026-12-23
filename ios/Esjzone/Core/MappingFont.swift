@@ -68,7 +68,16 @@ enum MappingFontExtractor {
             let declarationSummary = fontDeclarations.prefix(6).map {
                 "\(mappingFontShort($0.family, limit: 32))=\(mappingFontShort($0.url, limit: 32))"
             }.joined(separator: ",")
-            Diagnostics.log("MappingFont", "extract: no inline font-family in content docDecls=\(fontDeclarations.count) decls=[\(declarationSummary)]")
+            var ancestorFamilies: [String] = []
+            for ancestor in content.parents() {
+                if let family = ContentParser.firstFontFamily(inStyle: ancestor.attrT("style")) {
+                    ancestorFamilies.append(mappingFontShort(family, limit: 32))
+                }
+            }
+            let ancestorSummary = ancestorFamilies.joined(separator: ",")
+            let styleCount = doc.q("style").count
+            let linkCount = doc.q("link").count
+            Diagnostics.log("MappingFont", "extract: no inline font-family in content ancestorFonts=[\(ancestorSummary)] docStyles=\(styleCount) docLinks=\(linkCount) docDecls=\(fontDeclarations.count) decls=[\(declarationSummary)]")
             return nil
         }
         Diagnostics.log("MappingFont", "extract: used=[\(usedSummary)] docDecls=\(fontDeclarations.count)")
@@ -364,8 +373,11 @@ enum MappingFontPreparer {
         for token in tokens where MappingFontStore.shared.font(token: token) != nil {
             loaded += 1
         }
+        let html = content.contentHTML ?? ""
+        let hasFontFamilyMarkup = html.range(of: "font-family", options: .caseInsensitive) != nil
+        let hasStyleMarkup = html.range(of: "style=", options: .caseInsensitive) != nil
         let unresolvedSummary = unresolved.prefix(4).map { mappingFontShort($0, limit: 32) }.joined(separator: ",")
-        Diagnostics.log("MappingFont", "ensureLoaded parts=\(totalParts) fontParts=\(fontParts) tokens=\(tokens.count) loaded=\(loaded) unresolved=\(unresolved.count) [\(unresolvedSummary)]")
+        Diagnostics.log("MappingFont", "ensureLoaded parts=\(totalParts) fontParts=\(fontParts) tokens=\(tokens.count) loaded=\(loaded) unresolved=\(unresolved.count) htmlBytes=\(html.count) htmlFontFamily=\(hasFontFamilyMarkup) htmlStyle=\(hasStyleMarkup) [\(unresolvedSummary)]")
     }
 }
 
