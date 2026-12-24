@@ -60,7 +60,7 @@ enum ContentParser {
         if element.hasAttr("hidden") { return true }
         if element.attrT("aria-hidden").lowercased() == "true" { return true }
         if element.getChildNodes().isEmpty && element.attrT("style").isEmpty { return false }
-        let classes = element.className().lowercased().split(separator: " ").map(String.init)
+        let classes = ((try? element.className()) ?? "").lowercased().split(separator: " ").map(String.init)
         if classes.contains(where: { hiddenClassNames.contains($0) }) { return true }
         let css = element.attrT("style").lowercased()
         guard !css.isEmpty else { return false }
@@ -81,9 +81,13 @@ enum ContentParser {
 
     @discardableResult
     static func stripHiddenElements(from container: Element) -> Int {
+        guard let all = try? container.getAllElements() else { return 0 }
+        var targets: [Element] = []
+        for element in all where element !== container {
+            if isVisuallyHidden(element) { targets.append(element) }
+        }
         var removed = 0
-        for element in container.getAllElements() where element !== container {
-            guard isVisuallyHidden(element) else { continue }
+        for element in targets {
             try? element.remove()
             removed += 1
         }
