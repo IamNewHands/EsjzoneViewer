@@ -68,6 +68,7 @@
   - 常用 `type`：`feat`、`fix`、`refactor`、`perf`、`style`、`docs`、`test`、`build`、`ci`、`chore`、`revert`（例：`fix: 修复以换行开头的章节正文丢失`、`feat(reader): 支持章节多段落书签`）。
   - 首行简洁明确（建议 ≤50 字），不加句末句号，保留代码标识符、路径、API 名称和技术术语原文；复杂说明或未验证项写在空行后的正文中；单次提交保持单一职责，不夹带无关修改或敏感文件。
 - **分支、PR 与发布**：分支建议 `<type>/<short-topic>`；PR 标题同 Commit 格式，正文按 [.github/pull_request_template.md](.github/pull_request_template.md) 填写并显式标注未验证项；正式发布 Tag 须严格匹配 `gradle.properties` 中的 `v<app_version>`。
+- **推送分支**：向 GitHub 推送代码时，除非用户明确要求，否则不要新开分支，直接使用当前分支。
 - **PR 代码审查**：所有 GitHub PR 审查评论（标题、问题描述、风险分析、修复建议）必须使用简体中文，保留代码标识符、路径、API 名称、技术术语原文及 `P0`/`P1`/`P2` 优先级标记，不得因翻译降低技术准确度或严格度。
 
 ## 本地验证策略
