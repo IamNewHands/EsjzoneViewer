@@ -56,26 +56,92 @@ enum ContentParser {
         "sr-only", "visually-hidden", "visuallyhidden", "screen-reader-text", "hidden-text", "decoy"
     ]
 
+    private static func styleValue(_ pattern: String, in text: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        let ns = text as NSString
+        guard let match = regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)),
+              match.numberOfRanges > 1,
+              match.range(at: 1).location != NSNotFound else { return nil }
+        return ns.substring(with: match.range(at: 1))
+    }
+
+    private static func isZeroLength(_ raw: String) -> Bool {
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for unit in ["px", "em", "rem", "%", "pt", "vh", "vw", "ex", "ch"] where value.hasSuffix(unit) {
+            value = String(value.dropLast(unit.count))
+            break
+        }
+        guard let number = Double(value.trimmingCharacters(in: .whitespaces)) else { return false }
+        return abs(number) < 0.001
+    }
+
+    private static func isOffscreenLength(_ raw: String) -> Bool {
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for unit in ["px", "em", "rem", "%", "pt", "vh", "vw"] where value.hasSuffix(unit) {
+            value = String(value.dropLast(unit.count))
+            break
+        }
+        guard let number = Double(value.trimmingCharacters(in: .whitespaces)) else { return false }
+        return number <= -100
+    }
+
+    private static func isHiddenClip(_ raw: String) -> Bool {
+        let compact = raw.lowercased().replacingOccurrences(of: " ", with: "")
+        guard let rectRange = compact.range(of: "rect("), compact.hasSuffix(")") else { return false }
+        var inner = compact[rectRange.upperBound...]
+        inner = inner.dropLast()
+        let parts = inner.split(separator: ",").map(String.init)
+        guard !parts.isEmpty else { return false }
+        return parts.allSatisfy { isZeroLength($0) }
+    }
+
+    private static func isHiddenClipPath(_ raw: String) -> Bool {
+        let compact = raw.lowercased().replacingOccurrences(of: " ", with: "")
+        if compact.contains("inset(") {
+            guard let percent = styleValue("inset\\(([0-9.]+)%", in: compact), let value = Double(percent) else {
+                return compact.contains("inset(100") || compact.contains("inset(50")
+            }
+            return value >= 40
+        }
+        if let radius = styleValue("(?:circle|ellipse)\\(([0-9.]+)", in: compact), let value = Double(radius) {
+            return abs(value) < 0.001
+        }
+        return compact.contains("circle(0") || compact.contains("ellipse(0")
+    }
+
     static func isVisuallyHidden(_ element: Element) -> Bool {
         if element.hasAttr("hidden") { return true }
         if element.attrT("aria-hidden").lowercased() == "true" { return true }
-        if element.getChildNodes().isEmpty && element.attrT("style").isEmpty { return false }
         let classes = ((try? element.className()) ?? "").lowercased().split(separator: " ").map(String.init)
         if classes.contains(where: { hiddenClassNames.contains($0) }) { return true }
         let css = element.attrT("style").lowercased()
         guard !css.isEmpty else { return false }
         let compact = css.replacingOccurrences(of: " ", with: "")
         if compact.contains("display:none") { return true }
-        if compact.contains("visibility:hidden") { return true }
-        if HTMLParsers.firstMatch(in: compact, pattern: "opacity:0(?:\\.0+)?(?:!|;|$)") != nil { return true }
-        if HTMLParsers.firstMatch(in: compact, pattern: "font-size:0(?:\\.0+)?(?:px|em|rem|%)?(?:!|;|$)") != nil { return true }
-        if HTMLParsers.firstMatch(in: compact, pattern: "clip-path:inset\\((?:4[0-9]|50|60)%") != nil { return true }
-        if HTMLParsers.firstMatch(in: compact, pattern: "clip:rect\\(0(?:px)?,?0(?:px)?,?0(?:px)?,?0(?:px)?\\)") != nil { return true }
-        if compact.contains("overflow:hidden") && HTMLParsers.firstMatch(in: compact, pattern: "(?:width|height|max-width|max-height):[01](?:\\.\\d+)?(?:px|em|rem)") != nil {
-            return true
+        if compact.contains("visibility:hidden") || compact.contains("visibility:collapse") { return true }
+        if let opacity = styleValue("opacity:([0-9.]+)", in: compact), let value = Double(opacity), value <= 0.01 { return true }
+        if let size = styleValue("font-size:([0-9.]+)", in: compact), isZeroLength(size) { return true }
+        if let clipPath = styleValue("(clip-path:[^;!]+)", in: compact), isHiddenClipPath(clipPath) { return true }
+        if let clip = styleValue("(clip:[^;!]+)", in: compact), isHiddenClip(clip) { return true }
+        let overflowHidden = compact.contains("overflow:hidden")
+        if overflowHidden {
+            for property in ["width", "height", "max-width", "max-height"] {
+                if let raw = styleValue("\(property):([^;!]+)", in: compact), isZeroLength(raw) { return true }
+            }
         }
-        if HTMLParsers.firstMatch(in: compact, pattern: "(?:text-indent|left|top|margin-left):-[0-9]{3,}px") != nil { return true }
-        if compact.contains("transform:scale(0)") || compact.contains("transform:scale3d(0") { return true }
+        if styleValue("(position:absolute)", in: compact) != nil {
+            var zeroBox = false
+            for property in ["width", "height", "max-width", "max-height"] {
+                if let value = styleValue("\(property):([^;!]+)", in: compact), isZeroLength(value) { zeroBox = true }
+            }
+            if zeroBox { return true }
+        }
+        for property in ["text-indent", "left", "top", "margin-left", "margin-top"] {
+            if let raw = styleValue("\(property):([^;!]+)", in: compact), isOffscreenLength(raw) { return true }
+        }
+        if let raw = styleValue("transform:([^;!]+)", in: compact) {
+            if raw.contains("scale(0)") || raw.contains("scale3d(0") { return true }
+        }
         return false
     }
 

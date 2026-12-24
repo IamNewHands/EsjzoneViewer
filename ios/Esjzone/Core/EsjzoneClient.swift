@@ -735,7 +735,7 @@ final class EsjzoneClient: @unchecked Sendable {
         switch source {
         case .esj:
             let key = pageCacheKey(auth: auth, url: targetURL)
-            let parsedKey = "chapter-parsed-v4|" + key
+            let parsedKey = "chapter-parsed-v5|" + key
             if !forceRefresh, let cached = PageCache.shared.readJSON(ChapterContent.self, key: parsedKey, maxAge: PageCacheTTL.chapter),
                cached.comments != nil {
                 Diagnostics.log("Chapter", "source=parsed-cache path=\(chapterPath)")
@@ -808,7 +808,7 @@ final class EsjzoneClient: @unchecked Sendable {
         let base = EsjzoneURL.baseForSession(auth)
         let targetURL = EsjzoneURL.resolve(chapter.url, base: base)
         guard !targetURL.isEmpty, chapterSource(for: targetURL) == .esj else { return }
-        let parsedKey = "chapter-parsed-v4|" + pageCacheKey(auth: auth, url: targetURL)
+        let parsedKey = "chapter-parsed-v5|" + pageCacheKey(auth: auth, url: targetURL)
         if PageCache.shared.readJSON(ChapterContent.self, key: parsedKey, maxAge: PageCacheTTL.chapter) != nil { return }
         Task.detached(priority: .utility) { [weak self] in
             _ = try? await self?.getChapter(auth: auth, chapter: chapter, novelUrl: novelUrl, forceRefresh: false, allowDownloaded: true)

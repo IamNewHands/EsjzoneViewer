@@ -116,7 +116,7 @@ enum MappingFontExtractor {
             }.joined(separator: " ")
             Diagnostics.log("MappingFont", "extract: inlineScripts total=\(inlineScripts.count) matched=[\(inlineScriptSnippets)]")
             let contentHTML = (try? content.html()) ?? ""
-            let tagCounts = ["span", "p", "div", "font", "ruby", "br", "img", "style", "script"].map { tag in
+            let tagCounts = ["span", "p", "div", "font", "ruby", "br", "img", "style", "script", "em", "i", "b", "s", "strong", "small"].map { tag in
                 "\(tag)=\(content.q(tag).count)"
             }.joined(separator: ",")
             let styleAttrSamples = content.q("[style]").prefix(4).compactMap { element -> String? in
