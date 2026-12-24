@@ -52,6 +52,44 @@ enum ContentParser {
         blockTags.contains(element.tagLower())
     }
 
+    private static let hiddenClassNames: Set<String> = [
+        "sr-only", "visually-hidden", "visuallyhidden", "screen-reader-text", "hidden-text", "decoy"
+    ]
+
+    static func isVisuallyHidden(_ element: Element) -> Bool {
+        if element.hasAttr("hidden") { return true }
+        if element.attrT("aria-hidden").lowercased() == "true" { return true }
+        if element.getChildNodes().isEmpty && element.attrT("style").isEmpty { return false }
+        let classes = element.className().lowercased().split(separator: " ").map(String.init)
+        if classes.contains(where: { hiddenClassNames.contains($0) }) { return true }
+        let css = element.attrT("style").lowercased()
+        guard !css.isEmpty else { return false }
+        let compact = css.replacingOccurrences(of: " ", with: "")
+        if compact.contains("display:none") { return true }
+        if compact.contains("visibility:hidden") { return true }
+        if HTMLParsers.firstMatch(in: compact, pattern: "opacity:0(?:\\.0+)?(?:!|;|$)") != nil { return true }
+        if HTMLParsers.firstMatch(in: compact, pattern: "font-size:0(?:\\.0+)?(?:px|em|rem|%)?(?:!|;|$)") != nil { return true }
+        if HTMLParsers.firstMatch(in: compact, pattern: "clip-path:inset\\((?:4[0-9]|50|60)%") != nil { return true }
+        if HTMLParsers.firstMatch(in: compact, pattern: "clip:rect\\(0(?:px)?,?0(?:px)?,?0(?:px)?,?0(?:px)?\\)") != nil { return true }
+        if compact.contains("overflow:hidden") && HTMLParsers.firstMatch(in: compact, pattern: "(?:width|height|max-width|max-height):[01](?:\\.\\d+)?(?:px|em|rem)") != nil {
+            return true
+        }
+        if HTMLParsers.firstMatch(in: compact, pattern: "(?:text-indent|left|top|margin-left):-[0-9]{3,}px") != nil { return true }
+        if compact.contains("transform:scale(0)") || compact.contains("transform:scale3d(0") { return true }
+        return false
+    }
+
+    @discardableResult
+    static func stripHiddenElements(from container: Element) -> Int {
+        var removed = 0
+        for element in container.getAllElements() where element !== container {
+            guard isVisuallyHidden(element) else { continue }
+            try? element.remove()
+            removed += 1
+        }
+        return removed
+    }
+
     static func hasBlockDescendants(_ element: Element) -> Bool {
         element.getChildNodes().contains { containsBlock($0) }
     }
@@ -186,7 +224,7 @@ private struct BlockBuilder {
         let tag = element.tagLower()
         if ContentParser.ignoredTags.contains(tag) { return }
         let compactStyle = element.attrT("style").lowercased().replacingOccurrences(of: " ", with: "")
-        if compactStyle.contains("display:none") { return }
+        if compactStyle.contains("display:none") || ContentParser.isVisuallyHidden(element) { return }
 
         if tag == "br" {
             appendBreak()
