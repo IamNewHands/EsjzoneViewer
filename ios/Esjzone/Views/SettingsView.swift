@@ -141,9 +141,6 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
-                NavigationLink(value: AppRoute.downloads) {
-                    Label("离线下载", systemImage: "arrow.down.circle")
-                }
             }
 
             Section(header: Text(store.convert("诊断"))) {

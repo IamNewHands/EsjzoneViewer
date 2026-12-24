@@ -12,8 +12,17 @@ enum ContentParser {
 
     static let ignoredTags: Set<String> = ["script", "style", "noscript", "template", "rp"]
 
+    static let paragraphResetTags: Set<String> = ["span", "i", "b", "em", "strong", "small", "s"]
+
+    static func normalizesParagraphFragments(in container: Element) -> Bool {
+        let css = container.q("style").map { $0.data() }.joined(separator: " ")
+        let compact = css.lowercased().replacingOccurrences(of: " ", with: "")
+        return compact.contains("p>span") && compact.contains("font-weight:normal") && compact.contains("text-decoration:none")
+    }
+
     static func parseBlocks(from container: Element, baseURL: String) -> [ReaderBlock] {
         var builder = BlockBuilder(baseURL: baseURL)
+        builder.neutralizesParagraphFragments = normalizesParagraphFragments(in: container)
         builder.currentAlignment = alignment(of: container)
         var baseStyles = InlineStyle()
         baseStyles.fontFamily = firstFontFamily(inStyle: container.attrT("style"))
@@ -62,29 +71,6 @@ enum ContentParser {
               let raw = styleValue("(?:^|;)order:(-?[0-9]+)", in: style),
               let value = Int(raw) else { return 0 }
         return value
-    }
-
-    private static func snippet(_ text: String, limit: Int) -> String {
-        let flat = text.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\t", with: " ")
-        return flat.count <= limit ? flat : String(flat.prefix(limit)) + "…"
-    }
-
-    /// 输出 flex 段落的碎片结构，用于确认站点打乱顺序与隐藏碎片的真实规则。
-    static func logFlexSamples(in container: Element, limit: Int = 3, fragmentLimit: Int = 14) {
-        guard let paragraphs = try? container.q("[style*=flex]"), !paragraphs.isEmpty else {
-            Diagnostics.log("Chapter", "flexSample none")
-            return
-        }
-        for (index, paragraph) in paragraphs.prefix(limit).enumerated() {
-            let pStyle = snippet(paragraph.attrT("style"), limit: 120)
-            Diagnostics.log("Chapter", "flexP\(index) ch=\(paragraph.childrenArray().count) style=[\(pStyle)]")
-            for (fragmentIndex, child) in paragraph.childrenArray().prefix(fragmentLimit).enumerated() {
-                let text = snippet((try? child.text()) ?? "", limit: 12)
-                let cls = snippet(child.attrT("class"), limit: 26)
-                let style = snippet(child.attrT("style"), limit: 64)
-                Diagnostics.log("Chapter", "flexP\(index)[\(fragmentIndex)] <\(child.tagLower())> o=\(flexOrder(of: child)) cls=[\(cls)] style=[\(style)] text=[\(text)]")
-            }
-        }
     }
 
     /// flex 布局的段落会用 order 打乱 DOM 顺序，这里按 order 还原视觉阅读顺序。
@@ -228,27 +214,29 @@ enum ContentParser {
         return false
     }
 
-    static func inlineStyle(for element: Element, base: InlineStyle, baseURL: String) -> InlineStyle {
+    static func inlineStyle(for element: Element, base: InlineStyle, baseURL: String, neutralTag: Bool = false) -> InlineStyle {
         var style = base
-        switch element.tagLower() {
-        case "strong", "b":
-            style.bold = true
-        case "em", "i":
-            style.italic = true
-        case "u", "ins":
-            style.underline = true
-        case "s", "del", "strike":
-            style.strike = true
-        case "a":
-            let href = element.attrT("href")
-            if !href.isEmpty {
-                let resolved = EsjzoneURL.resolve(href, base: baseURL)
-                style.link = resolved.isEmpty ? href : resolved
+        if !neutralTag {
+            switch element.tagLower() {
+            case "strong", "b":
+                style.bold = true
+            case "em", "i":
+                style.italic = true
+            case "u", "ins":
+                style.underline = true
+            case "s", "del", "strike":
+                style.strike = true
+            case "a":
+                let href = element.attrT("href")
+                if !href.isEmpty {
+                    let resolved = EsjzoneURL.resolve(href, base: baseURL)
+                    style.link = resolved.isEmpty ? href : resolved
+                }
+            case "font":
+                if let color = parseColor(element.attrT("color")) { style.color = color }
+            default:
+                break
             }
-        case "font":
-            if let color = parseColor(element.attrT("color")) { style.color = color }
-        default:
-            break
         }
         let css = element.attrT("style")
         if !css.isEmpty {
@@ -329,6 +317,7 @@ struct InlineStyle {
 
 private struct BlockBuilder {
     let baseURL: String
+    var neutralizesParagraphFragments = false
     var blocks: [ReaderBlock] = []
     var parts: [ReaderText] = []
     var currentAlignment: String? = nil
@@ -399,7 +388,10 @@ private struct BlockBuilder {
             return
         }
 
-        let newStyles = ContentParser.inlineStyle(for: element, base: styles, baseURL: baseURL)
+        let neutralTag = neutralizesParagraphFragments
+            && ContentParser.paragraphResetTags.contains(tag)
+            && element.parent()?.tagLower() == "p"
+        let newStyles = ContentParser.inlineStyle(for: element, base: styles, baseURL: baseURL, neutralTag: neutralTag)
         visitChildren(of: element, styles: newStyles, alignment: alignment)
     }
 
