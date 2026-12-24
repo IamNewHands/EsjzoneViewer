@@ -56,6 +56,36 @@ enum ContentParser {
         "sr-only", "visually-hidden", "visuallyhidden", "screen-reader-text", "hidden-text", "decoy"
     ]
 
+    private static func flexOrder(of element: Element) -> Int {
+        let style = element.attrT("style").lowercased().replacingOccurrences(of: " ", with: "")
+        guard !style.isEmpty, let raw = styleValue("order:(-?[0-9]+)", in: style), let value = Int(raw) else { return 0 }
+        return value
+    }
+
+    /// flex 布局的段落会用 order 打乱 DOM 顺序，这里按 order 还原视觉阅读顺序。
+    static func orderedChildren(of element: Element) -> [Node] {
+        let children = element.getChildNodes()
+        let style = element.attrT("style").lowercased().replacingOccurrences(of: " ", with: "")
+        guard style.contains("display:flex") || style.contains("display:inline-flex") else { return children }
+        let reversed = style.contains("row-reverse") || style.contains("column-reverse")
+        var keyed: [(index: Int, order: Int, node: Node)] = []
+        keyed.reserveCapacity(children.count)
+        for (index, node) in children.enumerated() {
+            let order = (node as? Element).map { flexOrder(of: $0) } ?? 0
+            keyed.append((index, order, node))
+        }
+        keyed.sort { lhs, rhs in
+            if lhs.order == rhs.order { return lhs.index < rhs.index }
+            return lhs.order < rhs.order
+        }
+        if reversed { keyed.reverse() }
+        return keyed.map { $0.node }
+    }
+
+    static func flexOrderBlockCount(in container: Element) -> Int {
+        (try? container.q("[style*=flex]").count) ?? 0
+    }
+
     private static func styleValue(_ pattern: String, in text: String) -> String? {
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
         let ns = text as NSString
@@ -280,7 +310,7 @@ private struct BlockBuilder {
     var pendingBreak = false
 
     mutating func visitChildren(of element: Element, styles: InlineStyle, alignment: String?) {
-        for node in element.getChildNodes() {
+        for node in ContentParser.orderedChildren(of: element) {
             visit(node: node, styles: styles, alignment: alignment)
         }
     }
@@ -335,7 +365,7 @@ private struct BlockBuilder {
                 }
                 emitDivider()
             } else {
-                for child in element.getChildNodes() {
+                for child in ContentParser.orderedChildren(of: element) {
                     visit(node: child, styles: blockStyles, alignment: elementAlignment)
                 }
             }

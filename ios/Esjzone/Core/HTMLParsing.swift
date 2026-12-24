@@ -624,8 +624,9 @@ enum HTMLParsers {
         if isPasswordProtectedChapter(doc) { throw EsjError.passwordRequired }
         guard let contentElement = selectChapterContent(doc) else { throw EsjError.emptyContent }
         let hiddenRemoved = ContentParser.stripHiddenElements(from: contentElement)
-        if hiddenRemoved > 0 {
-            Diagnostics.log("Chapter", "stripped hidden elements=\(hiddenRemoved) url=\(url)")
+        let flexBlocks = ContentParser.flexOrderBlockCount(in: contentElement)
+        if hiddenRemoved > 0 || flexBlocks > 0 {
+            Diagnostics.log("Chapter", "stripped hidden elements=\(hiddenRemoved) flexBlocks=\(flexBlocks) url=\(url)")
         }
         let blocks = ContentParser.parseBlocks(from: contentElement, baseURL: url)
         if blocks.isEmpty { throw EsjError.emptyContent }

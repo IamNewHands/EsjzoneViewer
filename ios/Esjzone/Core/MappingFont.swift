@@ -94,8 +94,8 @@ enum MappingFontExtractor {
                 return text.contains("@font-face") || text.contains("font-family") || text.contains("woff")
             }.count
             let contentText = (try? content.text()) ?? ""
-            let textSample = mappingFontShort(contentText, limit: 40)
-            let scalarHex = contentText.unicodeScalars.prefix(12)
+            let textSample = mappingFontShort(contentText, limit: 200)
+            let scalarHex = contentText.unicodeScalars.prefix(24)
                 .map { String(format: "%04x", $0.value) }
                 .joined(separator: ",")
             let contentAttrs = "class=\(mappingFontShort(content.attrT("class"), limit: 48)) id=\(mappingFontShort(content.id(), limit: 24)) style=\(mappingFontShort(content.attrT("style"), limit: 48))"
