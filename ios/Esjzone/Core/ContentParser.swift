@@ -71,7 +71,7 @@ enum ContentParser {
 
     /// 输出 flex 段落的原始结构，用于确认站点打乱顺序的真实规则。
     static func describeFlexParagraphs(in container: Element, limit: Int = 2) -> String {
-        guard let paragraphs = try? container.q("[style*=flex]"), paragraphs.size() > 0 else { return "none" }
+        guard let paragraphs = try? container.q("[style*=flex]"), !paragraphs.isEmpty else { return "none" }
         var lines: [String] = []
         for (index, paragraph) in paragraphs.prefix(limit).enumerated() {
             let html = snippet((try? paragraph.outerHtml()) ?? "", limit: 900)
