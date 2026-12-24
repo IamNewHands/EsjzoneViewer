@@ -69,15 +69,22 @@ enum ContentParser {
         return flat.count <= limit ? flat : String(flat.prefix(limit)) + "…"
     }
 
-    /// 输出 flex 段落的原始结构，用于确认站点打乱顺序的真实规则。
-    static func describeFlexParagraphs(in container: Element, limit: Int = 2) -> String {
-        guard let paragraphs = try? container.q("[style*=flex]"), !paragraphs.isEmpty else { return "none" }
-        var lines: [String] = []
-        for (index, paragraph) in paragraphs.prefix(limit).enumerated() {
-            let html = snippet((try? paragraph.outerHtml()) ?? "", limit: 900)
-            lines.append("P\(index)=[\(html)]")
+    /// 输出 flex 段落的碎片结构，用于确认站点打乱顺序与隐藏碎片的真实规则。
+    static func logFlexSamples(in container: Element, limit: Int = 3, fragmentLimit: Int = 14) {
+        guard let paragraphs = try? container.q("[style*=flex]"), !paragraphs.isEmpty else {
+            Diagnostics.log("Chapter", "flexSample none")
+            return
         }
-        return lines.joined(separator: " || ")
+        for (index, paragraph) in paragraphs.prefix(limit).enumerated() {
+            let pStyle = snippet(paragraph.attrT("style"), limit: 120)
+            Diagnostics.log("Chapter", "flexP\(index) ch=\(paragraph.childrenArray().count) style=[\(pStyle)]")
+            for (fragmentIndex, child) in paragraph.childrenArray().prefix(fragmentLimit).enumerated() {
+                let text = snippet((try? child.text()) ?? "", limit: 12)
+                let cls = snippet(child.attrT("class"), limit: 26)
+                let style = snippet(child.attrT("style"), limit: 64)
+                Diagnostics.log("Chapter", "flexP\(index)[\(fragmentIndex)] <\(child.tagLower())> o=\(flexOrder(of: child)) cls=[\(cls)] style=[\(style)] text=[\(text)]")
+            }
+        }
     }
 
     /// flex 布局的段落会用 order 打乱 DOM 顺序，这里按 order 还原视觉阅读顺序。

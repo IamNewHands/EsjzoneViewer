@@ -629,7 +629,7 @@ enum HTMLParsers {
             Diagnostics.log("Chapter", "stripped hidden elements=\(hiddenRemoved) flexBlocks=\(flexBlocks) url=\(url)")
         }
         if flexBlocks > 0 {
-            Diagnostics.log("Chapter", "flexSample \(ContentParser.describeFlexParagraphs(in: contentElement))")
+            ContentParser.logFlexSamples(in: contentElement)
         }
         let blocks = ContentParser.parseBlocks(from: contentElement, baseURL: url)
         if blocks.isEmpty { throw EsjError.emptyContent }
