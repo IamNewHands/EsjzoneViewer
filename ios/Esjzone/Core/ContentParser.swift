@@ -58,8 +58,26 @@ enum ContentParser {
 
     private static func flexOrder(of element: Element) -> Int {
         let style = element.attrT("style").lowercased().replacingOccurrences(of: " ", with: "")
-        guard !style.isEmpty, let raw = styleValue("order:(-?[0-9]+)", in: style), let value = Int(raw) else { return 0 }
+        guard !style.isEmpty,
+              let raw = styleValue("(?:^|;)order:(-?[0-9]+)", in: style),
+              let value = Int(raw) else { return 0 }
         return value
+    }
+
+    private static func snippet(_ text: String, limit: Int) -> String {
+        let flat = text.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\t", with: " ")
+        return flat.count <= limit ? flat : String(flat.prefix(limit)) + "…"
+    }
+
+    /// 输出 flex 段落的原始结构，用于确认站点打乱顺序的真实规则。
+    static func describeFlexParagraphs(in container: Element, limit: Int = 2) -> String {
+        guard let paragraphs = try? container.q("[style*=flex]"), !paragraphs.isEmpty() else { return "none" }
+        var lines: [String] = []
+        for (index, paragraph) in paragraphs.prefix(limit).enumerated() {
+            let html = snippet((try? paragraph.outerHtml()) ?? "", limit: 900)
+            lines.append("P\(index)=[\(html)]")
+        }
+        return lines.joined(separator: " || ")
     }
 
     /// flex 布局的段落会用 order 打乱 DOM 顺序，这里按 order 还原视觉阅读顺序。

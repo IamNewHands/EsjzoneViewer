@@ -628,6 +628,9 @@ enum HTMLParsers {
         if hiddenRemoved > 0 || flexBlocks > 0 {
             Diagnostics.log("Chapter", "stripped hidden elements=\(hiddenRemoved) flexBlocks=\(flexBlocks) url=\(url)")
         }
+        if flexBlocks > 0 {
+            Diagnostics.log("Chapter", "flexSample \(ContentParser.describeFlexParagraphs(in: contentElement))")
+        }
         let blocks = ContentParser.parseBlocks(from: contentElement, baseURL: url)
         if blocks.isEmpty { throw EsjError.emptyContent }
         let previous = parseChapterNav(doc.q1("a.btn-prev, a[rel='prev'], a[data-direction='previous']"), baseURL: url)
